@@ -42,11 +42,11 @@ test('Linear and session-fork CLI entrypoints execute from a checkout containing
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('server CLI still starts as the standalone file copied by Docker, including escaped paths', () => {
+test('server CLI starts from a path that needs escaping', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue server # ü '))
   try {
     const entry = path.join(dir, 'server.mjs')
-    fs.copyFileSync(fileURLToPath(new URL('../server/server.mjs', import.meta.url)), entry)
+    for (const f of ['server.mjs', 'app.mjs']) fs.copyFileSync(fileURLToPath(new URL(`../server/${f}`, import.meta.url)), path.join(dir, f))
     assert.throws(() => execFileSync(process.execPath, [entry], {
       env: { ...process.env, DB_PATH: ':memory:', WEBHOOK_SECRET: '' }, stdio: 'pipe',
     }), error => {

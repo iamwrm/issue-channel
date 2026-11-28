@@ -4,7 +4,7 @@ import http from 'node:http'
 import crypto from 'node:crypto'
 import { openDb, createApp, extractLinear } from './server.mjs'
 
-// Linear webhooks: signature, replay guard, mapping onto the event model, 200 answers, peer copies.
+// Linear webhooks: signature, replay guard, mapping onto the event model, 200 answers.
 const SECRET = 's'.repeat(40)
 const KEY = 'k'.repeat(40)
 const LINEAR = 'l'.repeat(40)
@@ -13,13 +13,12 @@ let n = 0
 
 async function start(name, opts = {}) {
   const logs = []
-  const app = createApp({ db: openDb(':memory:'), webhookSecret: SECRET, apiKey: KEY, linearSecret: LINEAR, log: m => logs.push(m),
-    retry: { baseMs: 40, maxMs: 200, maxAttempts: 3, jitter: 0 }, ...opts })
+  const app = createApp({ db: openDb(':memory:'), webhookSecret: SECRET, apiKey: KEY, linearSecret: LINEAR, log: m => logs.push(m), ...opts })
   const server = http.createServer(app)
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   nodes[name] = { server, logs, base: `http://127.0.0.1:${server.address().port}` }
 }
-before(async () => { await start('a'); await start('b'); await start('off', { linearSecret: null }) })
+before(async () => { await start('a'); await start('off', { linearSecret: null }) })
 after(() => { for (const { server } of Object.values(nodes)) server.close() })
 
 const api = (name, path, init = {}) =>
@@ -92,27 +91,4 @@ test('auth: wrong secret, GitHub-style signature, stale or missing timestamp are
   assert.equal((await linearHook('a', comment(), { secret: SECRET })).status, 401)
   assert.equal((await linearHook('off', comment())).status, 404)
   assert.equal((await events('a', { body: { contains: 'never' } })).length, 0)
-})
-
-test('peers: a Linear delivery is copied to /webhook/linear with its own headers, even when its timestamp is old by then', async () => {
-  await api('a', '/api/peers', { method: 'PUT', body: JSON.stringify({ name: 'b', url: nodes.b.base }) })
-  try {
-    const p = comment({ id: 'c-peer', body: '/bot from linear' })
-    assert.equal((await linearHook('a', p, { delivery: 'L-peer' })).status, 200)
-    const end = Date.now() + 3000
-    let got
-    while (!(got = (await events('b')).find(e => e.comment_id === 'c-peer')) && Date.now() < end) await new Promise(r => setTimeout(r, 25))
-    assert.ok(got, 'copy arrived at b')
-    assert.equal(got.delivery_id, 'L-peer')
-    assert.ok(nodes.b.logs.some(l => /webhook linear:Comment\.created linear:ENG#123 delivery=L-peer stored \(forwarded, hop 1\)/.test(l)))
-    // A copy is accepted after the 60 s replay window (it may sit in the outbox), but only with a valid peer signature.
-    const { peerSignature } = await import('./server.mjs')
-    const old = { ...comment({ id: 'c-old' }), webhookTimestamp: Date.now() - 10 * 60e3 }
-    const raw = JSON.stringify(old)
-    const hop = { 'x-issue-channel-hop': '1', 'x-issue-channel-signature': peerSignature(SECRET, { delivery: 'L-old', event: 'Comment', hop: 1 }, Buffer.from(raw)) }
-    assert.equal((await linearHook('b', old, { delivery: 'L-old', raw, headers: hop })).status, 200)
-    assert.equal((await linearHook('b', old, { delivery: 'L-old2', raw, headers: { 'x-issue-channel-hop': '1' } })).status, 401)
-  } finally {
-    await api('a', '/api/peers', { method: 'DELETE', body: JSON.stringify({ name: 'b' }) })
-  }
 })

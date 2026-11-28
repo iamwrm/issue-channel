@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// One-time Linear OAuth login (authorization code + PKCE) served behind a temporary quick tunnel by
-// `deploy/issue-channel.sh linear-login`. Linear has no device-code flow, so this is the closest thing:
-// open https://<tunnel>/<LOGIN_SECRET>/, approve in Linear, and the tokens land in $STATE/linear.env (0600).
+// One-time Linear OAuth login (authorization code + PKCE), served on 127.0.0.1 by linear-login-local.mjs.
+// Linear has no device-code flow, so this is the closest thing:
+// open http://127.0.0.1:<PORT>/<LOGIN_SECRET>/, approve in Linear, and the tokens land in $STATE/linear.env (0600).
 // Default: the agent acts as YOU (replies, 👀 and ✅ show as you; scopes include admin). LINEAR_LOGIN_SCOPES
 // overrides the requested scopes (the local wrapper omits admin). Tick "act as the app"
 // to have it act as the OAuth app instead (Linear refuses admin for app users).

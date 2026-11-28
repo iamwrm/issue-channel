@@ -8,13 +8,16 @@ const SECRET = 's'.repeat(40)
 const KEY = 'k'.repeat(40)
 let server, base, seqDelivery = 0
 
+// ISSUECHAN_TEST_URL runs these tests against another server with the same secrets, e.g. the Worker under
+// `wrangler dev` with a fresh local state (deploy/issue-channel.sh test-worker).
 before(async () => {
+  if (process.env.ISSUECHAN_TEST_URL) { base = process.env.ISSUECHAN_TEST_URL; return }
   const db = openDb(':memory:')
   server = http.createServer(createApp({ db, webhookSecret: SECRET, apiKey: KEY, log: () => {} }))
   await new Promise(r => server.listen(0, '127.0.0.1', r))
   base = `http://127.0.0.1:${server.address().port}`
 })
-after(() => server.close())
+after(() => server?.close())
 
 function sign(body, secret = SECRET) {
   return 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex')
@@ -92,14 +95,13 @@ test('long poll wakes on a matching webhook and times out empty otherwise', asyn
   assert.ok(empty.next >= res.next)
 })
 
-test('structured filters: contains, like, regex, lists, exclusion', async () => {
+test('structured filters: contains, like, lists, exclusion', async () => {
   await hook('issue_comment', comment(5, 50, 'needle in hay'))
   await hook('issue_comment', comment(5, 51, 'reply <!-- issue-channel:bot -->', 'created', 'bot'))
   await hook('issue_comment', comment(5, 52, 'edited text', 'edited'))
   const q = filter => api('/api/events/query', { method: 'POST', body: JSON.stringify({ filter: { issue: 5, ...filter } }) }).then(r => r.json())
   assert.deepEqual((await q({ body: { contains: 'needle' } })).events.map(e => e.comment_id), [50])
   assert.deepEqual((await q({ body: { like: '%TEXT' } })).events.map(e => e.comment_id), [52])
-  assert.deepEqual((await q({ body: { regex: '^needle' } })).events.map(e => e.comment_id), [50])
   assert.deepEqual((await q({ action: ['edited'] })).events.map(e => e.comment_id), [52])
   assert.deepEqual((await q({ author: 'bot' })).events.map(e => e.comment_id), [51])
   assert.deepEqual((await q({ exclude_body_contains: 'issue-channel:bot' })).events.map(e => e.comment_id), [50, 52])
@@ -109,7 +111,7 @@ test('structured filters: contains, like, regex, lists, exclusion', async () => 
 test('rejects raw SQL and malformed filters', async () => {
   assert.throws(() => compileFilter({ where: '1=1' }), /unknown filter key/)
   assert.throws(() => compileFilter({ body: { contains: 'a', like: 'b' } }), /exactly one/)
-  assert.throws(() => compileFilter({ body: { regex: '(' } }), /invalid regex/)
+  assert.throws(() => compileFilter({ body: { regex: '^a' } }), /exactly one of/)
   const r = await api('/api/events/query', { method: 'POST', body: JSON.stringify({ filter: { sql: 'drop table events' } }) })
   assert.equal(r.status, 400)
   // Injection attempts are inert parameters.

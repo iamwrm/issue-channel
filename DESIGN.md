@@ -19,16 +19,16 @@ Turn a GitHub issue into a two-way chat channel with a running Claude Code agent
 ### 1. Webhook receiver
 
 - HTTP endpoint for GitHub `issues`, `issue_comment` (created/edited/deleted) and `ping` events.
-- Exposed to the internet through a **Cloudflare Tunnel** (`cloudflared`). The server itself binds only to localhost.
+- Runs as a **Cloudflare Worker** on a custom domain ([D17](docs/DECISIONS.md#d17-the-server-is-a-cloudflare-worker-with-one-durable-object)). Until 2026-11 it ran on a VPS behind a Cloudflare Tunnel.
 - **Authentication:**
   - Webhooks: verify `X-Hub-Signature-256` (HMAC-SHA256 with the webhook secret). Reject anything unsigned or with a bad signature.
   - Client/query API: require a separate API key (`Authorization: Bearer <key>`).
 - Deduplicate by `X-GitHub-Delivery`, so GitHub redeliveries are idempotent.
 
-### 2. Storage (local SQLite)
+### 2. Storage (SQLite in a Durable Object)
 
 - Store **every** event GitHub sends as raw JSON, plus extracted columns for querying: delivery id, event type, action, repo, issue number, comment id, author, title, body, created/updated timestamps, and a monotonically increasing `seq` for cursors.
-- WAL mode, so the webhook writer and long-poll readers don't block each other.
+- One Durable Object instance holds the database and every waiting long poll, so a stored webhook wakes the waiters directly.
 
 ### 3. Long-poll query API
 
@@ -77,8 +77,8 @@ Neither mechanism interrupts a running tool or a streaming reply. A message land
 
 - **Self-filter:** the agent's replies include a hidden marker (`<!-- issue-channel:bot -->`). Marked comments never trigger `/bot`, even when the bot posts as the user's own account.
 - **Replies:** the agent posts replies through the local `gh` login (now via the channel's `issue_reply` tool, which adds the marker and a `🤖 <session> · <agent>:<id8>` prefix naming the session that wrote it). The server stays read-only toward GitHub and needs no GitHub token.
-- **Query:** a structured JSON filter (repo, issue, event/action, author, title/body contains/LIKE/regex). No raw SQL.
-- **Retention:** keep all events forever, and prune by hand if that is ever needed. This also keeps deleted comments recoverable from `events.db`.
+- **Query:** a structured JSON filter (repo, issue, event/action, author, title/body contains/LIKE). No raw SQL.
+- **Retention:** keep all events forever, and prune by hand if that is ever needed. This also keeps deleted comments recoverable from the event log.
 - Later decisions (reactions, reply format, auto-resubscribe, edit/delete handling) are documented as current behavior in the README's `/bot` rules.
 
 ## Acceptance
@@ -86,7 +86,7 @@ Neither mechanism interrupts a running tool or a streaming reply. A message land
 - [x] Signed GitHub webhook → stored row. An unsigned or wrongly signed request → 401, with nothing stored.
 - [x] An API call without the key → 401.
 - [x] A comment containing the bot marker never triggers `/bot`.
-- [ ] A long poll on issue N returns within about 1s of a matching webhook, and returns empty on timeout. (Live delivery is "within seconds"; the 1s bound was not measured.)
+- [x] A long poll on issue N returns within about 1s of a matching webhook, and returns empty on timeout. (Worker, 2026-11-28: 185 ms from the webhook's arrival to the poll's answer.)
 - [x] End to end through the Cloudflare tunnel: comment `/bot hello` → the issuechan channel wakes the idle agent with the comment.
 - [x] A `/bot` posted during a running turn reaches the agent before that turn ends (steer), and is acted on.
 - [ ] The session stays wakeable after more than 1h idle. (Not explicitly tested; the longest recorded idle wake was just under an hour, on 2026-10-09.)

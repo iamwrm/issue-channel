@@ -51,8 +51,9 @@ export function createIssueEngine(options = {}) {
   const explicitSession = options.session !== undefined || !!env.ISSUECHAN_SESSION
   const stateDir = options.stateDir ?? env.ISSUECHAN_STATE_DIR ?? path.join(os.homedir(), '.local/state/issue-channel')
   const ENV_FILE = env.ISSUECHAN_ENV_FILE ?? path.join(os.homedir(), '.local/share/issue-channel/.env')
-  const BASE_URL = (env.ISSUECHAN_URL ?? 'http://127.0.0.1:8787').replace(/\/$/, '')
-  const API_KEY = env.ISSUECHAN_API_KEY ?? readEnvFile(ENV_FILE).API_KEY
+  const envFile = readEnvFile(ENV_FILE)
+  const BASE_URL = (env.ISSUECHAN_URL ?? envFile.ISSUECHAN_URL ?? 'http://127.0.0.1:8787').replace(/\/$/, '')
+  const API_KEY = env.ISSUECHAN_API_KEY ?? envFile.API_KEY
   const ALLOWED = (env.ISSUECHAN_ALLOWED_AUTHORS ?? '').split(',').map(s => s.trim()).filter(Boolean)
   const REACTION = env.ISSUECHAN_REACTION ?? 'eyes'
   const DONE_REACTION = env.ISSUECHAN_DONE_REACTION ?? 'rocket'
