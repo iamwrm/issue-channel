@@ -54,7 +54,7 @@ Follow-up to [`DESIGN.md`](DESIGN.md). Add Codex support to issue-channel throug
 ### Design
 
 ```
- GitHub ─► issue-channel server (SQLite, tunnel, key)
+ GitHub ─► issue-channel server (Worker + SQLite, key)
                      │ long-poll /bot
                      ▼
             issuechan-codex bridge ───┐  JSON-RPC client #2
@@ -100,6 +100,4 @@ The Codex adapter supports the managed app-server daemon that the Codex GUI and 
 
 ## B9. Hardening
 
-- Pin the `cloudflare/cloudflared` image version in `deploy/issue-channel.sh` instead of `:latest`.
-- The `regex` filter runs patterns sent by API-key holders. Add a length cap or a timeout to avoid catastrophic backtracking.
 - Live-test `/bot <name>` targeting between two concurrent sessions.

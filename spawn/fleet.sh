@@ -114,10 +114,11 @@ load() {
 registered() {
   local key url
   url=${ISSUECHAN_URL:-$(jq -r '.server // empty' "$snap")}
+  [[ -n $url ]] || url=$(sed -n 's/^ISSUECHAN_URL=//p' "$ENV_FILE" 2>/dev/null | head -1)
   key=${ISSUECHAN_API_KEY:-$(sed -n 's/^API_KEY=//p' "$ENV_FILE" 2>/dev/null | head -1)}
   [[ -n $url ]] || return 2
   curl -fsS --max-time 10 -G "$url/api/subscriptions" -H "authorization: Bearer $key" \
-    --data-urlencode "repo=$1" --data-urlencode "issue=$2" --data-urlencode "active_within=$4" --data-urlencode depth=0 |
+    --data-urlencode "repo=$1" --data-urlencode "issue=$2" --data-urlencode "active_within=$4" |
     jq -e --arg s "$3" '.subscriptions | any(.session == $s)' >/dev/null
 }
 

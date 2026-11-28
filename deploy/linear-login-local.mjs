@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run PKCE login on this computer without Docker or a public tunnel.
+// Run the PKCE login on this computer, no public URL needed.
 import crypto from 'node:crypto'
 
 const port = Number(process.env.PORT ?? 8795)

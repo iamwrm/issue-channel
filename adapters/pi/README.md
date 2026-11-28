@@ -76,7 +76,7 @@ Once a user message is persisted it is considered delivered, not necessarily ans
 
 Polling and retry resources start at `session_start`; shutdown aborts them and releases ownership without forgetting subscriptions. Old-runtime callbacks cannot issue new native sends into a replacement runtime; an already-issued asynchronous native call is held by the process-local admission guard across reload until a disk receipt. Shutdown unregisters this runtime's server targets; temporary outages are retried with backoff.
 
-Local filesystem/process ownership is **not** a distributed lease. Do not share a state directory between machines; use the existing peer transport instead. Dead local PIDs can be reclaimed. Corrupt state, unknown/foreign owner records or an interrupted `.owner.guard` fail closed: inspect/back up before removing a stale file. No claim of exactly-once external effects: if a reply's API result is uncertain, check the issue before retrying it.
+Local filesystem/process ownership is **not** a distributed lease. Do not share a state directory between machines; point every machine at the same server instead. Dead local PIDs can be reclaimed. Corrupt state, unknown/foreign owner records or an interrupted `.owner.guard` fail closed: inspect/back up before removing a stale file. No claim of exactly-once external effects: if a reply's API result is uncertain, check the issue before retrying it.
 
 ## Validation
 

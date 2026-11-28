@@ -83,3 +83,11 @@ A footer line `cc/claude-opus-5-5:medium 18%/1M` (`<agent>/<model>:<thinking> <c
 2026-10-23
 
 Consolidation is low-risk: it moves docs, backs up first, and the backup restores anything deleted. So "consolidate" is the clearance to commit, merge the consolidation PR (`--rebase`), rewrite the description and delete the comments without stopping to ask. It covers only that PR; every other merge still needs an explicit "merge" ([D13](#d13-prs-in-this-repo-are-one-commit-merged-by-rebase)). Asked on [mainbot#66](https://github.com/iamwrm/mainbot/issues/66).
+
+## D17. The server is a Cloudflare Worker with one Durable Object
+2026-11-28
+
+The VPS that ran the server container and its tunnel is gone, so the server moved to Cloudflare: a Worker in front of one SQLite-backed Durable Object ("hub") that holds the event log, the subscriptions and the waiting long polls. One instance serves every client, so the in-memory wake-up of the Node server carries over unchanged, and the HTTP API stays the same: clients only need the new `ISSUECHAN_URL` (written into `.env` by `deploy`). The core (`server/app.mjs`) uses Web `Request`/`Response` and Web Crypto, so the Worker and the Node server (local development, tests) run the same code; `deploy/issue-channel.sh test-worker` runs the server tests under `wrangler dev`.
+
+Removed with it: peers and the outbox (they existed because every box ran its own server; all boxes now share one), Docker and the tunnel scripts, and the `regex` filter (a Durable Object's SQLite can't register functions; the core never used it). Event `seq` starts at 10 000 001 in the Worker, above any cursor a client saved against the old database, so a stale cursor can't hide new events. Kept: GitHub and Linear webhooks, long polls up to 90 s (chosen over WebSocket hibernation to keep the clients unchanged; the cost is Durable Object duration while a poll is open, within the included amounts).
+

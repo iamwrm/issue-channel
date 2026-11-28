@@ -3,20 +3,20 @@
 Talk to a running Claude Code, Codex or **Pi** session through a GitHub or Linear issue. Comment `/bot …` on an issue the session listens to. The comment, plus every new or edited comment since the last delivery, is pushed into the session, whether the agent is idle or busy. Pi receives native **steer** messages and shows a small listening marker in its TUI. Design, decisions and validation: [`DESIGN.md`](DESIGN.md). Backlog: [`BACKLOG.md`](BACKLOG.md).
 
 ```
-GitHub ──signed webhook──► Cloudflare tunnel ──► server (container, SQLite)
-                                                    ▲ long-poll /api (API key)
+GitHub / Linear ──signed webhook──► Cloudflare Worker ──► Durable Object "hub" (SQLite)
+                                                              ▲ long-poll /api (API key)
                     Claude Code ◄── stdio ── issuechan (MCP: core/ + adapters/claude-code, spawned by Claude Code)
 ```
 
-- `server/`: dependency-free Node 24 server (`node:sqlite`). It verifies `X-Hub-Signature-256`, stores **every** event (raw payload plus extracted columns, deduplicated by delivery id), and serves a key-protected long-poll API with structured filters (no raw SQL).
+- `server/app.mjs`: the dependency-free server core (Web `Request`/`Response`, Web Crypto). It verifies `X-Hub-Signature-256` (and Linear's signature), stores **every** event (raw payload plus extracted columns, deduplicated by delivery id), and serves a key-protected long-poll API with structured filters (no raw SQL). `worker/` runs it on Cloudflare in one SQLite-backed Durable Object; `server/server.mjs` runs the same core on Node 24 (`node:sqlite`) for local development and the tests.
 - `core/`: the harness-neutral engine (`engine.mjs`, pure logic in `lib.mjs`, GitHub/Linear helpers), plus the MCP stdio wrapper (`issuechan.mjs`). Claude Code uses a [channel](https://code.claude.com/docs/en/channels-reference) ([setup and the `/resume` pitfall](adapters/claude-code/README.md)); Codex uses app-server user input ([setup](adapters/codex/README.md)); **Pi** uses a native extension with durable user steering ([setup and status marker](adapters/pi/README.md)). The same five issue tools manage subscriptions, replies and request completion. Replies carry bot markers and non-allowlisted authors are ignored. Legacy `channel/` paths remain shims.
 - `session-fork/session-fork.mjs`: fork a Claude Code session log into an edited copy that `claude --resume <id>` loads (CLM-style context editing, applied offline). `mirror` prints the session as numbered turns; `mirror --full` writes the whole context as an editable file (one block per prompt, reply, tool call, output or signed reasoning), and `fork <session> <live.md>` turns the edited file into the new session (`fork <session> <plan.json>` still replaces or drops whole turns, for dispatch); and `handoff` copies the issuechan subscription state to the fork. Used by the "replace myself" and "dispatch" prompts in `PROMPTS.md`; details in [`session-fork/README.md`](session-fork/README.md).
 - `spawn/spawn-agent.sh`: start a new agent in its own herdr tab or tmux window, launched with the required `claude` flags, and have it listen to an issue under its own session name. See [`spawn/README.md`](spawn/README.md).
-- `deploy/issue-channel.sh`: plain `sudo docker` deployment, with the server container and a `cloudflared` container on a private network.
+- `deploy/issue-channel.sh`: deploy the Worker with `wrangler` (custom domain, secrets), add the GitHub/Linear webhooks, run the Worker locally.
 
 ## Quick start
 
-You need Docker, Node 24, the [`gh` CLI](https://cli.github.com/) (logged in), `jq`, `openssl`, and Claude Code. Each person self-hosts: one server per GitHub account, running on the machine where the agents run.
+You need Node 24, the [`gh` CLI](https://cli.github.com/) (logged in), `jq`, `openssl`, Claude Code, and a Cloudflare account with a domain (zone) on it. Each person self-hosts: one Worker per GitHub account, which every machine your agents run on connects to.
 
 ```sh
 git clone <this repo> ~/issue-channel && cd ~/issue-channel
@@ -24,7 +24,7 @@ export ISSUECHAN_DIR=$PWD          # put this in your shell profile; PROMPTS.md 
 npm ci && node --test
 ```
 
-Then: [deploy the server](#deploy) (pick a tunnel), [add the webhook](#deploy) to each repo you want to talk through, and [connect Claude Code](#use-from-claude-code).
+Then: [deploy the server](#deploy), [add the webhook](#deploy) to each repo you want to talk through, and [connect Claude Code](#use-from-claude-code).
 
 For Codex or ChatGPT.app, use the [Codex adapter setup](adapters/codex/README.md), including the opt-in macOS launcher for local ChatGPT builds that start their own stdio app-server. The MCP tools loading does not by itself verify incoming delivery.
 
@@ -32,68 +32,31 @@ For Pi 1.1.0+, install this checkout with `pi install "$ISSUECHAN_DIR"`, or try 
 
 ## Deploy
 
-GitHub must reach the server's `/webhook/github`. `deploy/issue-channel.sh` runs the server and a `cloudflared` tunnel as two containers (plain `sudo docker`; set `DOCKER=docker` if your user can run docker). Pick one tunnel:
+The server is a Cloudflare Worker with one Durable Object ("hub") whose SQLite storage holds the event log and the subscriptions. There is no machine to keep up: GitHub and Linear post to the Worker, and every box with agents long-polls it.
 
-| | Quick tunnel | Named (login) tunnel |
-|---|---|---|
-| Needs | nothing: no Cloudflare account, no login | a Cloudflare account and a domain (zone) on it |
-| URL | random `https://<words>.trycloudflare.com`, **new on every container start** | your own stable hostname, e.g. `issue-channel.example.com` |
-| After a restart or reboot | run `webhook-add` again (it repoints the existing webhook) | nothing |
-| Good for | trying it out, a laptop | a server that stays up |
-
-### Option A: quick tunnel
-
-```sh
-deploy/issue-channel.sh init --quick
-deploy/issue-channel.sh build
-deploy/issue-channel.sh up                           # prints the trycloudflare URL
-deploy/issue-channel.sh status                       # local + public /healthz
-deploy/issue-channel.sh webhook-add <owner/repo>     # GitHub webhook: issues + issue_comment
+```
+ GitHub ──POST /webhook/github──┐   ┌─────────── Cloudflare ───────────┐
+ Linear ──POST /webhook/linear──┼──►│ Worker ──► Durable Object "hub"  │
+                                    │            SQLite: events,       │
+ server box ──┐  /api/* (API_KEY)   │            subscriptions         │
+ laptop ──────┴────────────────────►│            waiters (long polls)  │
+                                    └──────────────────────────────────┘
 ```
 
-Cloudflare offers quick tunnels for testing, without an uptime guarantee. The containers restart on their own after a reboot, but the tunnel then gets a new URL: run `deploy/issue-channel.sh webhook-add <owner/repo>` again for each repo (`deploy/issue-channel.sh url` prints the current one). Deliveries sent to the old URL fail; GitHub lists them under the webhook's *Recent Deliveries*, where they can be redelivered.
-
-### Option B: named tunnel (Cloudflare login)
-
 ```sh
-# one-time: Cloudflare login + tunnel (cloudflared runs from its container image)
-cf() { sudo docker run --rm -it --user "$(id -u):$(id -g)" -e HOME=/work -v "$HOME/.cloudflared:/work/.cloudflared" cloudflare/cloudflared:latest "$@"; }
-cf tunnel login                                      # open the URL, pick your zone, Authorize
-cf tunnel create issue-channel
-cf tunnel route dns issue-channel <hostname>         # e.g. issue-channel.example.com
-
-deploy/issue-channel.sh init <hostname>              # secrets + tunnel config in ~/.local/share/issue-channel
-deploy/issue-channel.sh build
-deploy/issue-channel.sh up
-deploy/issue-channel.sh status                       # local + public /healthz
-deploy/issue-channel.sh webhook-add <owner/repo>     # GitHub webhook: issues + issue_comment
+npx wrangler login                                  # once
+deploy/issue-channel.sh deploy <hostname>           # e.g. issue-channel.example.com, on a zone in your account
+deploy/issue-channel.sh status                      # public /healthz + an API call with your key
+deploy/issue-channel.sh webhook-add <owner/repo>    # GitHub webhook: issues + issue_comment, then a ping
 ```
 
-The containers use `--restart unless-stopped`, so they come back after a reboot. The DB is at `~/.local/share/issue-channel/events.db`. `.env` in the same directory holds `WEBHOOK_SECRET` and `API_KEY` (mode 0600, never commit it). Only comments by the repo owner are delivered unless you set `ISSUECHAN_ALLOWED_AUTHORS` (below).
-
-### Peers: join from another box
-
-Your agents can run on several machines (say a server and a laptop) behind one GitHub webhook. Every box runs its own server, and the box with the webhook (the *primary*, ideally on a named tunnel so its URL stays put) copies each webhook it receives to the other boxes as the **same HTTP request**: same body, same `X-Hub-Signature-256`. Each box checks the signature itself and serves its own sessions from its own DB, so a box keeps working while another is offline.
-
-```sh
-# on the new box: use the primary's secrets (WEBHOOK_SECRET signs the copies, API_KEY guards /api/peers)
-mkdir -p ~/.local/share/issue-channel && chmod 700 ~/.local/share/issue-channel
-scp primary:.local/share/issue-channel/.env ~/.local/share/issue-channel/.env
-deploy/issue-channel.sh init --quick
-deploy/issue-channel.sh build
-deploy/issue-channel.sh up
-deploy/issue-channel.sh join https://<primary-hostname> laptop    # name defaults to the short hostname
-deploy/issue-channel.sh peers                                     # on either box: peers + last forward status
-```
-
-- Peers live in the server's SQLite and are read on every webhook, so `join`, `leave` and `PUT/DELETE /api/peers` take effect at once on the running servers: no restart on either side.
-- `join` registers this box's URL on the primary, adds the primary as a peer here, and saves both in `deploy.env`. A quick tunnel gets a new URL on every start, so `up` (and `restart`) re-join with the new URL by themselves. `leave` undoes the join.
-- Pushing works both ways: a webhook that a joined box receives directly (say, a repo whose webhook points at the laptop's quick tunnel) goes to the primary, and the primary relays it to the other boxes.
-- **No loops:** a server forwards a delivery only the first time it stores it; a copy that comes back is a duplicate (`200`) and stops there. Copies carry a hop count (`X-Issue-Channel-Hop`), and nothing is relayed beyond 4 hops.
-- **Auth:** a copy keeps GitHub's `X-Hub-Signature-256` and adds `X-Issue-Channel-Signature`, an HMAC with the same `WEBHOOK_SECRET` over the delivery id, event, hop count and body. A receiver needs both, so a replayed GitHub request can't fake a copy, a hop count or a delivery id. `/api/peers` and the subscription lookups between boxes need `API_KEY`.
-- **Bad connectivity:** copies go through a durable outbox in SQLite, one sender per peer, in order. When a peer fails, the wait between tries doubles: 2 s, 4 s, 8 s, … up to 10 min, ±20 % jitter. Backoff is per peer, so a down peer costs one request per try, not one per queued copy. After 12 failures in a row (about 37 min) the peer is **parked**: no more timed tries, but its copies stay queued (up to 7 days or 10 000 per peer, the oldest are dropped first). A parked peer is tried again when it re-joins (`up` does that after a restart), once per new webhook, and at server start. The first answer drains its whole backlog. A 4xx answer (for example a box with another secret) drops that copy only. Copies also survive a server restart. Tune it with `PEER_RETRY_BASE_MS`, `PEER_RETRY_MAX_MS`, `PEER_RETRY_MAX_ATTEMPTS`, `PEER_OUTBOX_MAX_AGE_H` and `PEER_OUTBOX_MAX_ROWS` in `.env`. `deploy/issue-channel.sh peers` shows each peer's queue, failures and next try.
-- `/bot <name>` works across boxes: `GET /api/subscriptions` adds the peers' sessions (and their peers', 2 hops, 3 s timeout each, peers that are down are skipped), so a session listening on the laptop counts as a target on the primary too.
-- Without a server on the new box at all: set `ISSUECHAN_URL` to the primary's public URL (and `ISSUECHAN_API_KEY`). That's simpler, but the box then depends on the primary being up.
+- `deploy` creates `~/.local/share/issue-channel/.env` (mode 0600, never commit it) on the first run with `WEBHOOK_SECRET` and `API_KEY`, uploads them as Worker secrets, deploys to the custom domain, and writes `ISSUECHAN_URL=https://<hostname>` into the same `.env`, where the channel and `spawn/fleet.sh` read it with `API_KEY`. Run `deploy` without a hostname to redeploy after a code or secret change.
+- A redeploy restarts the Durable Object: open long polls end, and the channels poll again within seconds. Nothing is lost.
+- `webhook-add` on a repo that already has a webhook for this URL updates it to the current secret instead of adding a second one.
+- On another machine, copy `.env` there (or set `ISSUECHAN_URL` and `ISSUECHAN_API_KEY`). All machines share the one server, so `/bot <name>` reaches a session wherever it runs.
+- `deploy/issue-channel.sh logs` streams the Worker's log (`wrangler tail`). Only comments by the repo owner are delivered unless you set `ISSUECHAN_ALLOWED_AUTHORS` (below).
+- Cost: a long poll keeps the Durable Object active, which is billed by duration (about 11k GB-s a day for one always-polling instance, whatever the number of clients). That fits the free plan's daily Durable Object allowance and the Workers Paid plan's included monthly amount.
+- Local server without Cloudflare: `WEBHOOK_SECRET=… API_KEY=… node server/server.mjs` (port 8787, DB in `~/.local/share/issue-channel/events.db`). It runs the same core; it needs your own way to receive webhooks.
 
 ### Linear issues
 
@@ -111,14 +74,13 @@ A Linear issue works like a GitHub issue: comment `/bot …` on it, and the agen
 **Acting as you vs. as an app.** As you (default): replies look like yours, you can grant `admin` (so the agent can create webhooks and delete comments through the API), but Linear doesn't notify you about the agent's replies, since they are your own comments. As an OAuth app (`actor=app`): replies show as the app and notify you like any other commenter, but Linear refuses `admin` for app users, so webhooks go in the app's settings and other users' comments can't be deleted.
 
 Setup:
-1. **Log in:** create an OAuth application in Linear (Settings → API → OAuth applications), then run `deploy/issue-channel.sh linear-login`. It serves a login page behind a throwaway quick tunnel at a secret path and prints the **callback URL** to add to the app and the page to open. Linear has no device-code flow, so this is the equivalent. Approve, and the tokens land in `~/.local/share/issue-channel/linear.env` (0600); the page and tunnel stop. Access tokens last 24 h; the channel refreshes them and writes the new pair back. Tick "act as the app" on the page for the app actor. Instead of OAuth, a personal API key works too: `LINEAR_API_KEY=lin_api_…` in `linear.env`.
+1. **Log in:** create an OAuth application in Linear (Settings → API → OAuth applications), then run `node deploy/linear-login-local.mjs` ([below](#local-linear-oauth)). It serves a login page on `127.0.0.1` at a secret path and prints the **callback URL** to add to the app and the page to open. Linear has no device-code flow, so this is the equivalent. Approve, and the tokens land in `~/.local/share/issue-channel/linear.env` (0600); the page stops. Access tokens last 24 h; the channel refreshes them and writes the new pair back. Tick "act as the app" on the page for the app actor. Instead of OAuth, a personal API key works too: `LINEAR_API_KEY=lin_api_…` in `linear.env`.
 2. **Allowlist:** `LINEAR_ALLOWED_AUTHORS=you@example.com` (comma-separated) in `linear.env`.
-3. **Webhook** (events `Comment` and `Issue`, URL `https://<hostname>/webhook/linear`): acting as you with `admin`, `deploy/issue-channel.sh linear-webhook ENG` creates it for team `ENG`, stores a fresh `LINEAR_WEBHOOK_SECRET` in `.env` and restarts the server. Or enable **Webhooks** in the OAuth app's settings and paste its signing secret on the login page (saved as `LINEAR_WEBHOOK_SECRET`; `linear-login` restarts the server).
+3. **Webhook** (events `Comment` and `Issue`, URL `https://<hostname>/webhook/linear`): acting as you with `admin`, `deploy/issue-channel.sh linear-webhook ENG` creates it for team `ENG`, stores a fresh `LINEAR_WEBHOOK_SECRET` in `.env` and redeploys to upload it. Or enable **Webhooks** in the OAuth app's settings and paste its signing secret on the login page (saved as `LINEAR_WEBHOOK_SECRET`), then run `deploy/issue-channel.sh deploy` to upload it.
 4. Ask the agent: *"listen to Linear issue ENG-123"* (it calls `issue_subscribe` with `repo: "linear:ENG", issue: 123`).
 
-Peers replicate Linear deliveries too (to `/webhook/linear` with Linear's headers; `LINEAR_WEBHOOK_SECRET` must be the same on every box, like the rest of `.env`).
-
-#### Local Linear OAuth without Docker or a tunnel
+<a id="local-linear-oauth"></a>
+#### Local Linear OAuth
 
 When the browser and channel run on the same computer, use the loopback PKCE helper:
 
@@ -128,9 +90,9 @@ node deploy/linear-login-local.mjs
 
 It prints a local login page and the **exact callback URL** to add to your private Linear OAuth app. Add that callback, then open the login page on the same computer and authorize. The helper binds only to `127.0.0.1`, stores credentials in the usual `linear.env` with mode 0600, and stops shortly after a successful login (or after 30 minutes). Press Ctrl-C to cancel. A new run generates a new secret callback path; update the app's callback URL accordingly. Set `PORT` if 8795 is occupied.
 
-It requests the same scopes as the tunneled login: acting as you, `read,write,comments:create,admin` (`admin` lets the agent create webhooks and delete comments); as the app, without `admin`, which Linear refuses for app users. For fewer scopes, set them explicitly, for example `LINEAR_LOGIN_SCOPES=read,write,comments:create node deploy/linear-login-local.mjs` (also honored by the tunneled login).
+It requests these scopes: acting as you, `read,write,comments:create,admin` (`admin` lets the agent create webhooks and delete comments); as the app, without `admin`, which Linear refuses for app users. For fewer scopes, set them explicitly, for example `LINEAR_LOGIN_SCOPES=read,write,comments:create node deploy/linear-login-local.mjs`.
 
-This replaces the **login tunnel**, not the event transport: configure the author allowlist and a reachable signed webhook as described above. A blocked Cloudflare connection will still prevent webhook delivery even when local OAuth succeeds; use another reachable webhook host. Finish setup with a new `/bot` and a reply visible in its Linear thread.
+Finish setup with the allowlist and the webhook as described above, then a new `/bot` and a reply visible in its Linear thread.
 
 ## Use from Claude Code
 
@@ -155,7 +117,7 @@ Then say: *"create a new issue in <owner/repo> and listen to it"*. The repo need
 
 | Env (channel) | Default |
 |---|---|
-| `ISSUECHAN_URL` | `http://127.0.0.1:8787` (use your public URL from another machine) |
+| `ISSUECHAN_URL` | `ISSUECHAN_URL` from `ISSUECHAN_ENV_FILE` (written by `deploy`), else `http://127.0.0.1:8787` (the local Node server) |
 | `ISSUECHAN_API_KEY` | `API_KEY` from `ISSUECHAN_ENV_FILE` (`~/.local/share/issue-channel/.env`) |
 | `ISSUECHAN_SESSION` | `default`; also settable via `issue_subscribe({session})` |
 | `ISSUECHAN_ALLOWED_AUTHORS` | the repo owner |
@@ -234,26 +196,27 @@ All `/api/*` routes need `Authorization: Bearer $API_KEY`.
 
 | Route | |
 |---|---|
-| `POST /webhook/github` | GitHub only (HMAC signature) |
+| `POST /webhook/github` | GitHub (`X-Hub-Signature-256`, `WEBHOOK_SECRET`) |
+| `POST /webhook/linear` | Linear (`Linear-Signature` + `webhookTimestamp` within 60 s, `LINEAR_WEBHOOK_SECRET`) |
 | `GET /healthz` | no auth |
 | `GET /api/cursor` | `{seq}`: latest event |
 | `POST /api/events/query` | `{since, timeout≤90, limit≤500, include_payload, filter}` → `{events, next}`; long-polls until a match or timeout |
 | `GET /api/events?repo=&issue=&event=&action=&author=&since=&timeout=` | same, query-string form |
 | `GET /api/events/:seq` | one event with its full payload |
-| `GET/PUT/DELETE /api/subscriptions` | session registry used for `/bot <name>`; `GET` also returns the peers' sessions (marked `peer: true`; `depth=0` for this server only) |
-| `GET/PUT/DELETE /api/peers` | `{name, url}`: servers this one copies each new webhook to; `GET` adds `pending`, `fail_count`, `parked`, `next_at` and the last status. `PUT` (re-join) resets the backoff and sends the backlog |
+| `GET/PUT/DELETE /api/subscriptions` | session registry used for `/bot <name>`; `GET` takes `repo`, `issue`, `active_within` (seconds, default 900) |
 
-Filter keys: `repo`, `issue`, `event`/`action`/`author` (a string or a list), `title`/`body` as `{contains|like|regex: "..."}`, and `exclude_body_contains`.
+Filter keys: `repo`, `issue`, `event`/`action`/`author` (a string or a list), `title`/`body` as `{contains|like: "..."}`, and `exclude_body_contains`.
 
 ```sh
 curl -s -H "Authorization: Bearer $API_KEY" "$(deploy/issue-channel.sh url)/api/events/query" \
-  -d '{"since":0,"timeout":60,"filter":{"repo":"owner/repo","issue":10,"body":{"regex":"^/bot"}}}'
+  -d '{"since":0,"timeout":60,"filter":{"repo":"owner/repo","issue":10,"body":{"like":"/bot%"}}}'
 ```
 
 ## Test
 
 ```sh
-npm ci && node --test   # in the issue-channel checkout: server (incl. peers), core, adapters, session-fork
+npm ci && node --test                  # in the issue-channel checkout: server, core, adapters, session-fork
+deploy/issue-channel.sh test-worker    # the server tests against the Worker under `wrangler dev` (workerd)
 npm run check          # strict Pi extension typecheck
 npm run test:pi        # durable inbox and actual-Pi model-free acceptance tests
 ```
