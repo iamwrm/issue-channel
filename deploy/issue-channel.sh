@@ -9,6 +9,8 @@
 #                                              existing one for this URL at the current WEBHOOK_SECRET
 #   issue-channel.sh linear-webhook <TEAM>     create a Linear webhook for team key <TEAM> (needs an admin token
 #                                              in linear.env); stores LINEAR_WEBHOOK_SECRET and redeploys
+#   issue-channel.sh ratelimit                 add or update the zone's WAF rate-limiting rule for /api and /webhook
+#                                              (per IP; needs CLOUDFLARE_API_TOKEN with Zone WAF Edit, see README)
 #   issue-channel.sh dev [port]                run the Worker locally (wrangler dev, fresh state, test secrets)
 #   issue-channel.sh test-worker               run server/server.test.mjs against `dev`
 #
@@ -106,6 +108,39 @@ cmd_linear_webhook() {
   cmd_deploy
 }
 
+# A WAF rate-limiting rule blocks a flood at Cloudflare's edge, before the Worker runs, so it isn't billed
+# as Worker or Durable Object requests. It replaces only its own rule (by ref) in the zone's
+# http_ratelimit phase and keeps any others. The free plan allows one such rule: a 10 s period, counted
+# per IP and data center, matched on the path only (so it also covers these paths on other hosts of the zone).
+RL_REF=issue_channel_ratelimit
+cmd_ratelimit() {
+  local token="${CLOUDFLARE_API_TOKEN:-}" n="${ISSUECHAN_RATELIMIT:-100}" host zone zid cur rules expr
+  [[ -n $token ]] || die "set CLOUDFLARE_API_TOKEN to a token with Zone > Zone WAF > Edit and Zone > Zone > Read for the zone"
+  load; host="$HOSTNAME"
+  cf() { curl -sS -H "authorization: Bearer $token" -H 'content-type: application/json' "$@"; }
+  # The zone is the longest suffix of the hostname that Cloudflare knows.
+  zone="$host"
+  while :; do
+    zid="$(cf "https://api.cloudflare.com/client/v4/zones?name=$zone" | jq -r '.result[0].id // empty')"
+    [[ -n $zid || $zone != *.*.* ]] && break
+    zone="${zone#*.}"
+  done
+  [[ -n $zid ]] || die "no Cloudflare zone found for $host (is the token scoped to it?)"
+  expr='(http.request.uri.path wildcard "/api/*" or http.request.uri.path wildcard "/webhook/*")'
+  cur="$(cf "https://api.cloudflare.com/client/v4/zones/$zid/rulesets/phases/http_ratelimit/entrypoint")"
+  rules="$(jq -c --arg ref "$RL_REF" --arg expr "$expr" --argjson n "$n" '
+    [(.result.rules // [])[] | select(.ref != $ref) | {id, ref, description, expression, action, action_parameters, ratelimit, enabled}
+      | with_entries(select(.value != null))]
+    + [{ref: $ref, description: "issue-channel: per-IP limit on /api and /webhook", expression: $expr, action: "block",
+        ratelimit: {characteristics: ["cf.colo.id", "ip.src"], period: 10, requests_per_period: $n, mitigation_timeout: 10}}]' <<<"$cur")"
+  local res
+  res="$(jq -n --argjson rules "$rules" '{rules: $rules}' |
+    cf -X PUT "https://api.cloudflare.com/client/v4/zones/$zid/rulesets/phases/http_ratelimit/entrypoint" --data @-)"
+  jq -e --arg ref "$RL_REF" '.success and any(.result.rules[]; .ref == $ref)' <<<"$res" >/dev/null ||
+    die "updating the rate-limiting rule failed: $(jq -c '.errors // .' <<<"$res")"
+  echo "rate limit on $zone: $n requests per 10 s per IP for /api/* and /webhook/*, then blocked for 10 s"
+}
+
 # Local Worker with throwaway state and the fixed secrets of server/server.test.mjs.
 cmd_dev() {
   local port="${1:-8788}" state
@@ -133,7 +168,8 @@ case "${1:-}" in
   logs) wr tail --format pretty ;;
   webhook-add) shift; cmd_webhook_add "$@" ;;
   linear-webhook) shift; cmd_linear_webhook "$@" ;;
+  ratelimit) cmd_ratelimit ;;
   dev) shift; cmd_dev "$@" ;;
   test-worker) cmd_test_worker ;;
-  *) sed -n '2,20p' "$0"; exit 1 ;;
+  *) sed -n '2,22p' "$0"; exit 1 ;;
 esac
