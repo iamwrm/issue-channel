@@ -6,17 +6,40 @@ issuechan delivers each `/bot` into a running Claude Code session in one of two 
 |---|---|---|
 | Delivery | A plugin monitor event: a one-line notice `issuechan {"repo": …, "seq": …, "trigger_comment": …, "read": "issue_read seq=…", "preview": …}`, and the full text from the `issue_read` tool | A `<channel source="issuechan" …>` message (`notifications/claude/channel`) |
 | Launch | Plain `claude` | `claude --dangerously-load-development-channels server:issuechan`, plus its confirmation prompt every time |
-| Install | `claude plugin install issue-channel@issue-channel` | `claude mcp add` (see the main README) |
+| Install | `claude plugin install issue-channel@issue-channel`, plus Go to build its two binaries | `claude mcp add` (see the main README) |
 | Availability | Any Claude Code with plugin monitors | Research preview: blocked on claude.ai Team/Enterprise unless an admin enables channels |
 
 Both need the note in [`CLAUDE.snippet.md`](CLAUDE.snippet.md) in `~/.claude/CLAUDE.md`: Claude treats monitor events and mid-turn channel messages as data unless told this input path is the user's (seen in the monitor spike on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85): without it, Claude declined to act).
 
 ## Monitor mode: how it fits together
 
-- **`monitor.mjs`** is the plugin's `issuechan` monitor (`when: always`: Claude Code starts it with the session). It owns the session's engine: the long poll, cursors, the state file `~/.local/state/issue-channel/cc-<id>.json` and 👀. **Claude Code keeps only the first 500 characters of a monitor event** (the rest becomes `...(truncated)`), so each delivery is written in full to `cc-<id>.inbox/<seq>.json` first, and then announced with **one stdout line** under 480 characters: its attributes, `"read": "issue_read seq=<n>"` and a preview. The model calls `issue_read` (with that seq, or none for everything unread) to get the full text; each delivery is returned once. A delivery written but never announced (a crash in between) is still in the inbox.
-- **`mcp.mjs`** is the plugin's `issuechan` MCP server: the same tools plus `issue_read`, forwarded to the monitor over the socket `cc-<id>.sock` (protocol in `monitor-proto.mjs`). It declares no channel capability. A tool call waits up to 20 s for the monitor to come up, then says it isn't running.
+```
+ Claude Code session
+ ├── monitor "issuechan":  run.sh monitor (sh, restarts on a crash)
+ │     └── go/bin/issuechan-monitor ── long poll ──► issue-channel server
+ │           │  events arrive ─► node step.mjs sync <repo> <issue>   (one engine step, then it exits)
+ │           │                     ├─ cc-<id>.inbox/<seq>.json        the full delivery
+ │           │                     └─ "issuechan {…}" notice line ─► Claude Code monitor event
+ │           └── cc-<id>.sock ◄── tool calls ─► node step.mjs call <tool>
+ └── MCP server "issuechan": go/bin/issuechan-mcp  (JSON-RPC on stdio, tools from spec.json)
+```
+
+- **`go/cmd/issuechan-monitor`** is the plugin's `issuechan` monitor (`when: always`: Claude Code starts it with the session). It long-polls one query per subscription, keeps the session's registrations fresh (the server lists only recent ones), and runs **one engine step at a time** in node: `step.mjs sync` when events arrive, `step.mjs call` for a tool call. The engine (`core/engine.mjs`, `once` mode) is the same one Codex and Pi use. It reads the state file `~/.local/state/issue-channel/cc-<id>.json`, delivers, adds 👀, saves and exits, so **node isn't resident**. The binary holds no engine state of its own, only where each long poll starts.
+- **Claude Code keeps only the first 500 characters of a monitor event** (the rest becomes `...(truncated)`). So each delivery is written in full to `cc-<id>.inbox/<seq>.json` first, then announced with **one stdout line** under 480 characters: its attributes, `"read": "issue_read seq=<n>"` and a preview. The model calls `issue_read` (with that seq, or none for everything unread) to get the full text; each delivery is returned once. A delivery written but never announced (a crash in between) is still in the inbox.
+- **`go/cmd/issuechan-mcp`** is the plugin's `issuechan` MCP server: the engine's tools plus `issue_read` and `issue_rebind`, forwarded to the monitor over `cc-<id>.sock` (protocol in `monitor-proto.mjs`). It declares no channel capability, and it doesn't link `net/http`. Its instructions and tool schemas are `spec.json`, generated from `mcp-spec.mjs` by `gen-spec.mjs` (a test checks it's current). A tool call waits up to 20 s for the monitor to come up, then says it isn't running.
 - **One owner per session id**, through `cc-<id>.lock` (the owner's pid; a dead pid's lock is stale). A second monitor for the same id (the conversation open twice) waits until the first is gone. The old channel server (`channel.mjs`) stays idle while a monitor owns its session: without the channel flag Claude Code would drop its deliveries, yet it would still take them and add 👀. Remove it once the plugin is installed: `claude mcp remove issuechan -s user`.
-- **`run.sh`** starts both: it finds a node ≥ 24 itself (hc and other launchers don't put nvm's node on PATH; `ISSUECHAN_NODE` overrides), installs the runtime dependencies on first use (a plugin install copies the repo without `node_modules`), and **restarts `monitor.mjs` if it crashes**, because Claude Code doesn't restart a plugin monitor that exits.
+- **`run.sh`** builds the binaries on first use, and again when the Go sources change (needs Go). It execs the MCP server, and **restarts the monitor if it crashes**, because Claude Code doesn't restart a plugin monitor that exits. It's POSIX `sh` because, as the supervisor, it idles in every session. The monitor finds a node ≥ 24 for the steps itself (hc and other launchers don't put nvm's node on PATH; `ISSUECHAN_NODE` overrides). Nothing here needs `node_modules`.
+
+Memory of an idle session with one subscription (RSS, Linux, measured 2026-11-29), with no runtime tuning:
+
+| Process | RSS |
+|---|---|
+| `run.sh monitor` (dash) | 2 MB (0.3 MB PSS) |
+| `issuechan-monitor` | 14–16 MB |
+| `issuechan-mcp` | 8–10 MB |
+| **Total** | **24–26 MB**, against 165 MB for the two node processes before ([D19](../../docs/DECISIONS.md#d19-the-resident-claude-code-parts-are-go-node-runs-one-engine-step-at-a-time)) |
+
+A step costs about 50 MB for well under a second while it runs (node starts in 30–55 ms).
 
 What the spike on 2026-11-29 (Claude Code 2.1.332) showed about plugin monitors:
 
@@ -24,7 +47,7 @@ What the spike on 2026-11-29 (Claude Code 2.1.332) showed about plugin monitors:
 |---|---|
 | Session start | Started, with `CLAUDE_CODE_SESSION_ID` of that session |
 | A line on stdout while the session is idle | Wakes the session: it shows `● Monitor event: …` and takes a turn. The model gets the line as a `<task-notification>` with `<summary>Monitor event: "<description>"</summary>` and the line in `<event>`, **cut at 500 characters** |
-| `kill -9` | Not restarted; the session is told it "exited with code 137" (hence `run.sh`) |
+| `kill -9` | Not restarted; the session is told it "exited with code 137" (hence the `run.sh` loop) |
 | `/clear` | Not restarted |
 | `/resume` in the TUI | Not restarted: it keeps the **startup** id, like the channel below; `issue_rebind` moves it |
 

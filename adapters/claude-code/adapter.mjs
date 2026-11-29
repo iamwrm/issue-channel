@@ -1,6 +1,6 @@
 // Claude Code adapter for the channel entry (channel.mjs): deliveries are Claude Code channel notifications.
 // Launch: claude --dangerously-skip-permissions --dangerously-load-development-channels server:issuechan
-// The issue-channel plugin uses monitor.mjs and mcp.mjs instead (README.md: monitor mode); they share agentEnv,
+// The issue-channel plugin runs the engine through step.mjs instead (README.md: monitor mode), with agentEnv,
 // replyFooter and noCompact from here.
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -22,7 +22,7 @@ export default {
   // Claude Code registers its channel listener a moment after the MCP handshake, and drops
   // notifications sent before that.
   resumeDelayMs: 3000,
-  // The plugin's monitor (monitor.mjs) owns this session: the channel server must stay out of its way.
+  // The plugin's monitor (go/cmd/issuechan-monitor) owns this session: the channel server must stay out of its way.
   ownedElsewhere: ({ agent, stateDir }) => alive(socketPath(stateDir, agent)),
   replyFooter: ({ agent }) => footerStats(agent?.agent === 'cc' ? agent.id : undefined),
   deliver: (mcp, { content, meta }) => mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } }),

@@ -33,7 +33,7 @@ export const REBIND_TOOL = { name: 'issue_rebind',
   inputSchema: { type: 'object', properties: { agent_id: { type: 'string' } }, required: ['agent_id'] } }
 
 // The identity an issue_rebind asks for, checked against the tags this harness uses.
-export function rebindTarget(agentId, agentEnv) {
+function rebindTarget(agentId, agentEnv) {
   const a = resolveAgent({ ISSUECHAN_AGENT_ID: String(agentId ?? '') })
   if (!a || !agentEnv?.some(([tag]) => tag === a.agent)) throw new Error(`agent_id must be "<tag>:<id>" with a tag this harness uses (${(agentEnv ?? []).map(([t]) => t).join(', ') || 'none'})`)
   return a
@@ -51,7 +51,7 @@ export async function runIssuechan(adapter) {
   const delay = Number(process.env.ISSUECHAN_RESUME_DELAY_MS ?? adapter.resumeDelayMs ?? 0)
   let agent = resolveAgent(process.env, adapter.agentEnv)
   let engine, closed = false, timer
-  // A Claude Code plugin monitor (adapters/claude-code/monitor.mjs) can own this session's engine. Then this process
+  // A Claude Code plugin monitor (adapters/claude-code/go, issuechan-monitor) can own this session's engine. Then this process
   // must not run one too: without the channel flag its deliveries would be dropped, yet it would still take them.
   const ownedElsewhere = async () => !!agent && !!adapter.ownedElsewhere && await adapter.ownedElsewhere({ agent, stateDir })
   async function yieldIfOwned() {

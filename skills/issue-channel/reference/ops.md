@@ -2,12 +2,20 @@
 
 ## Which code runs
 
-- The issuechan channel is an MCP process the harness starts once per session: `node $ISSUECHAN_DIR/adapters/claude-code/channel.mjs` (Claude Code) or `adapters/codex/mcp.mjs` (Codex). It loads the code at start; edits to `core/` take effect only after it restarts.
-- The server runs in the `issue-channel-server` container, built from `server/`: `deploy/issue-channel.sh build && deploy/issue-channel.sh restart && deploy/issue-channel.sh status`. A restart takes a few seconds; GitHub doesn't retry, so check the webhook's recent deliveries afterwards and redeliver failures.
+- **Claude Code with the issue-channel plugin:** two small processes per session, `adapters/claude-code/go/bin/issuechan-monitor` (under `run.sh monitor`) and `issuechan-mcp`. They hold no engine code: every event batch and tool call runs `node adapters/claude-code/step.mjs` fresh, so edits to `core/` apply on the next step, with no restart. Edits to the Go sources are rebuilt by `run.sh` the next time a session starts.
+- **Claude Code with the older channel, or Codex:** one MCP process the harness starts once per session, `node $ISSUECHAN_DIR/adapters/claude-code/channel.mjs` or `adapters/codex/mcp.mjs`. It loads the code at start; edits to `core/` take effect only after it restarts.
+- **The server** is a Cloudflare Worker: `deploy/issue-channel.sh deploy` redeploys it, `deploy/issue-channel.sh status` checks it. A redeploy ends open long polls, and clients poll again within seconds.
 
 ## Finding your channel process
 
-Node renames its process to `MainThread`, and `pgrep -f <path>` also matches the shell running it. Match on the command line of real processes:
+The plugin's monitor shows up by name (Linux cuts it to 15 characters). Its socket answers who it is:
+
+```sh
+pgrep -a issuechan-monit                  # the monitor of every session
+ls ~/.local/state/issue-channel/*.sock     # one per session: cc-<session id>.sock
+```
+
+For the older channel, Node renames its process to `MainThread`, and `pgrep -f <path>` also matches the shell running it. Match on the command line of real processes:
 
 ```sh
 for p in $(pgrep -f 'adapters/claude-code/channel.mjs'); do

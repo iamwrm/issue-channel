@@ -84,7 +84,7 @@ test('API schemas, explicit identity/session/state directory, safe filename and 
   assert.equal(ISSUE_TOOLS.length, 5)
   assert.deepEqual(ISSUE_TOOLS[0].inputSchema.properties.mode.enum, ['bot', 'updates'])
   const e = f.make({ session: 'explicit' })
-  assert.deepEqual(Object.keys(e).sort(), ['callTool', 'getStatus', 'start', 'stop'])
+  assert.deepEqual(Object.keys(e).sort(), ['callTool', 'getStatus', 'start', 'stop', 'sync'])
   await e.start()
   for (const args of [{ repo, issue: 0 }, { repo, issue: -1 }, { repo, issue: 1.5 }, { repo: '../x', issue: 1 },
     { repo, issue: 1, mode: 'all' }, { repo, issue: 1, session: '../escape' }]) {
