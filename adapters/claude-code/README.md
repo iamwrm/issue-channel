@@ -28,6 +28,13 @@ What the spike on 2026-11-29 (Claude Code 2.1.332) showed about plugin monitors:
 | `/clear` | Not restarted |
 | `/resume` in the TUI | Not restarted: it keeps the **startup** id, like the channel below; `issue_rebind` moves it |
 
+### Monitors: when they run, and what they cost
+
+- **Automatic:** a plugin monitor with `when: "always"` starts with every session and on plugin reload. One with `"on-skill-invoke:<skill>"` starts the first time that skill runs. Neither starts with `-p`. `/tasks` lists them.
+- **Counted per plugin:** the status line counts every plugin's monitors. With adeck-lite installed, it also has one (`artifact-comments`), so "2 monitors" is normal.
+- **Idle is fine:** a running monitor listens only to the issues the session has subscribed to. With none, it makes no requests, and a `/bot` on an issue nobody subscribed to reaches no one. To have no monitor at all, run `claude plugin disable issue-channel@issue-channel` (`--scope project` for one repo).
+- **Memory:** the node monitor and MCP server use about 165 MB RSS per session, even when idle. [B10](../../BACKLOG.md#b10-go-monitor-and-mcp-server-for-claude-code) brings that to about 25 MB.
+
 ## Which session the channel thinks it is
 The channel (and, in monitor mode, the monitor and the MCP server) identifies its session by `CLAUDE_CODE_SESSION_ID`, which Claude Code puts in the environment of the processes it spawns **when it spawns them**. That id:
 - tags every reply (`🤖 <name> · cc:<id8>`);

@@ -13,6 +13,10 @@ Open work, with stable ids that issues link to ([D14](docs/DECISIONS.md#d14-the-
 | B7 | [Codex support via app-server bridge](#b7-codex-support-via-app-server-bridge-turnstart--turnsteer) | Design |
 | B8 | [Codex GUI live test](#b8-codex-gui-live-test-managed-daemon-done) | Done 2026-10-11 |
 | B9 | [Hardening](#b9-hardening) | Open |
+| B10 | [Go monitor and MCP server for Claude Code](#b10-go-monitor-and-mcp-server-for-claude-code) | In review: [#32](https://github.com/iamwrm/issue-channel/pull/32) |
+| B11 | [Prebuilt binaries for the Claude Code plugin](#b11-prebuilt-binaries-for-the-claude-code-plugin) | Open (after B10) |
+| B12 | [`fleet.sh: usage and missing snapshot` fails](#b12-fleetsh-usage-and-missing-snapshot-fails) | Open |
+| B13 | [Flaky `launch.sh` wrapper-detection test](#b13-flaky-launchsh-wrapper-detection-test) | Open |
 
 ## B1. Subscriptions lost after `/resume` inside the TUI
 
@@ -101,3 +105,19 @@ The Codex adapter supports the managed app-server daemon that the Codex GUI and 
 ## B9. Hardening
 
 - Live-test `/bot <name>` targeting between two concurrent sessions.
+
+## B10. Go monitor and MCP server for Claude Code
+
+The plugin's monitor and MCP server ([D18](docs/DECISIONS.md#d18-claude-code-gets-issuechan-through-a-plugin-monitor-not-the-development-channel)) are two resident node processes, about **165 MB RSS per session** even with nothing subscribed. Measured on 2026-11-29: `monitor.mjs` 92 MB, `mcp.mjs` 70 MB, `run.sh` 3 MB. An idle node alone is about 43 MB, whatever the V8 flags. [#32](https://github.com/iamwrm/issue-channel/pull/32) replaces both with Go binaries that run the JS engine one step at a time: **24–26 MB** idle with no runtime tuning, which is under the 30 MB target set on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85). Its D19 records the choice and the measurements. Left: review and merge.
+
+## B11. Prebuilt binaries for the Claude Code plugin
+
+After B10, the plugin builds its binaries with Go on first use, so a machine without Go can't run it. Build `issuechan-monitor` and `issuechan-mcp` for linux-amd64, linux-arm64 and darwin-arm64 in CI, attach them to a release, and have `run.sh` download the matching pair (checksummed) when there's no Go.
+
+## B12. `fleet.sh: usage and missing snapshot` fails
+
+`node --test spawn/fleet.test.mjs`: the test expects exit code 2 and gets 1, on `main` as of 2026-11-29 (seen on this machine, where tmux isn't installed, so the other fleet test is skipped). Not caused by recent changes: it fails the same way before #31.
+
+## B13. Flaky `launch.sh` wrapper-detection test
+
+`launch.sh: a wrapper that runs claude as a child is repeated as typed` times out finding the fake agent's process under load: it passed 1 run in 3 on `main` on 2026-11-29. The retry loop in `detect()` (25 × 200 ms) is probably too short when the machine is busy.
