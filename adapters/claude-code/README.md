@@ -1,14 +1,35 @@
 # Claude Code adapter
 
-issuechan delivers each `/bot` into a running Claude Code session as a channel notification (`notifications/claude/channel`), which the session shows as a `<channel source="issuechan" …>` message.
+issuechan delivers each `/bot` into a running Claude Code session in one of two ways:
 
-```sh
-clauded --dangerously-skip-permissions --dangerously-load-development-channels server:issuechan [--resume <session-id>]
-```
-`channel.mjs` is the MCP server (`issuechan` in `~/.claude.json`); `adapter.mjs` is the Claude Code part; `CLAUDE.snippet.md` is the instruction block for `~/.claude/CLAUDE.md`.
+| | **Monitor** (the issue-channel plugin; default) | **Channel** (older) |
+|---|---|---|
+| Delivery | A plugin monitor event: a one-line notice `issuechan {"repo": …, "seq": …, "trigger_comment": …, "read": "issue_read seq=…", "preview": …}`, and the full text from the `issue_read` tool | A `<channel source="issuechan" …>` message (`notifications/claude/channel`) |
+| Launch | Plain `claude` | `claude --dangerously-load-development-channels server:issuechan`, plus its confirmation prompt every time |
+| Install | `claude plugin install issue-channel@issue-channel` | `claude mcp add` (see the main README) |
+| Availability | Any Claude Code with plugin monitors | Research preview: blocked on claude.ai Team/Enterprise unless an admin enables channels |
+
+Both need the note in [`CLAUDE.snippet.md`](CLAUDE.snippet.md) in `~/.claude/CLAUDE.md`: Claude treats monitor events and mid-turn channel messages as data unless told this input path is the user's (seen in the monitor spike on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85): without it, Claude declined to act).
+
+## Monitor mode: how it fits together
+
+- **`monitor.mjs`** is the plugin's `issuechan` monitor (`when: always`: Claude Code starts it with the session). It owns the session's engine: the long poll, cursors, the state file `~/.local/state/issue-channel/cc-<id>.json` and 👀. **Claude Code keeps only the first 500 characters of a monitor event** (the rest becomes `...(truncated)`), so each delivery is written in full to `cc-<id>.inbox/<seq>.json` first, and then announced with **one stdout line** under 480 characters: its attributes, `"read": "issue_read seq=<n>"` and a preview. The model calls `issue_read` (with that seq, or none for everything unread) to get the full text; each delivery is returned once. A delivery written but never announced (a crash in between) is still in the inbox.
+- **`mcp.mjs`** is the plugin's `issuechan` MCP server: the same tools plus `issue_read`, forwarded to the monitor over the socket `cc-<id>.sock` (protocol in `monitor-proto.mjs`). It declares no channel capability. A tool call waits up to 20 s for the monitor to come up, then says it isn't running.
+- **One owner per session id**, through `cc-<id>.lock` (the owner's pid; a dead pid's lock is stale). A second monitor for the same id (the conversation open twice) waits until the first is gone. The old channel server (`channel.mjs`) stays idle while a monitor owns its session: without the channel flag Claude Code would drop its deliveries, yet it would still take them and add 👀. Remove it once the plugin is installed: `claude mcp remove issuechan -s user`.
+- **`run.sh`** starts both: it finds a node ≥ 24 itself (hc and other launchers don't put nvm's node on PATH; `ISSUECHAN_NODE` overrides), installs the runtime dependencies on first use (a plugin install copies the repo without `node_modules`), and **restarts `monitor.mjs` if it crashes**, because Claude Code doesn't restart a plugin monitor that exits.
+
+What the spike on 2026-11-29 (Claude Code 2.1.332) showed about plugin monitors:
+
+| Event | Monitor process |
+|---|---|
+| Session start | Started, with `CLAUDE_CODE_SESSION_ID` of that session |
+| A line on stdout while the session is idle | Wakes the session: it shows `● Monitor event: …` and takes a turn. The model gets the line as a `<task-notification>` with `<summary>Monitor event: "<description>"</summary>` and the line in `<event>`, **cut at 500 characters** |
+| `kill -9` | Not restarted; the session is told it "exited with code 137" (hence `run.sh`) |
+| `/clear` | Not restarted |
+| `/resume` in the TUI | Not restarted: it keeps the **startup** id, like the channel below; `issue_rebind` moves it |
 
 ## Which session the channel thinks it is
-The channel identifies its session by `CLAUDE_CODE_SESSION_ID`, which Claude Code puts in the MCP server's environment **when it spawns the server**. That id:
+The channel (and, in monitor mode, the monitor and the MCP server) identifies its session by `CLAUDE_CODE_SESSION_ID`, which Claude Code puts in the environment of the processes it spawns **when it spawns them**. That id:
 - tags every reply (`🤖 <name> · cc:<id8>`);
 - finds the transcript that the reply footer (`cc/<model>:<effort> <used>/<window>`) is read from;
 - names the state file `~/.local/state/issue-channel/cc-<id>.json`: subscriptions, cursors, open 👀 requests;

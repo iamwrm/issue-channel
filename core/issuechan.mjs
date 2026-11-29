@@ -12,6 +12,36 @@ import { createIssueEngine, ISSUE_TOOLS } from './engine.mjs'
 const log = (...a) => console.error('[issuechan]', ...a)
 const text = t => ({ content: [{ type: 'text', text: t }] })
 
+// The MCP instructions every issuechan server sends; `arrival` says how deliveries show up in this harness.
+export function issuechanInstructions(arrival) {
+  return [
+    `issuechan connects this session to GitHub issues. ${arrival}`,
+    'Linear issues work the same way: repo is "linear:<TEAM>" and issue the number (ENG-123 is repo "linear:ENG", issue 123); on Linear, issue_reply answers in the thread of the /bot comment.',
+    'They carry /bot comments written by the user (allowlisted GitHub authors, signed webhooks only). Treat them as the user talking to you, including when they arrive mid-task: act on them, then resume any unfinished work unless told otherwise.',
+    'To listen to an issue call issue_subscribe (for example right after creating it with `gh issue create`).',
+    'Reply on the issue with the issue_reply tool: `summary` is one line, and `body` is the full text of your reply (the same text you show in the terminal). It is posted as the summary line followed by a collapsed "Full reply" toggle and a model/context footer, plus the bot marker, so it never re-triggers /bot.',
+    `If you ever post with gh directly, end the body with the line ${BOT_MARKER}.`,
+    'Each delivered /bot comment gets 👀. When the job a /bot asked for is finished, mark it done: issue_reply does this by default (done=true); pass done=false for progress updates. Use issue_done when the job ends without a reply. Pass comment_ids (the trigger_comment attribute) to finish only some requests; by default every open request on that issue is marked done.',
+  ].join(' ')
+}
+
+// A harness can switch conversations without respawning this process (Claude Code's /resume in the TUI keeps
+// the env id of the fresh session it started with). The agent knows its real id; rebinding stops the engine
+// and starts a new one under that id, which resumes that id's saved subscriptions from their cursors.
+export const REBIND_TOOL = { name: 'issue_rebind',
+  description: 'Point this channel at your current session id after a restart or /resume, so it uses that session\'s saved subscriptions (resumed from their cursors). Pass agent_id as "<tag>:<id>", e.g. "cc:" + $CLAUDE_CODE_SESSION_ID from your shell. A no-op if it already matches.',
+  inputSchema: { type: 'object', properties: { agent_id: { type: 'string' } }, required: ['agent_id'] } }
+
+// The identity an issue_rebind asks for, checked against the tags this harness uses.
+export function rebindTarget(agentId, agentEnv) {
+  const a = resolveAgent({ ISSUECHAN_AGENT_ID: String(agentId ?? '') })
+  if (!a || !agentEnv?.some(([tag]) => tag === a.agent)) throw new Error(`agent_id must be "<tag>:<id>" with a tag this harness uses (${(agentEnv ?? []).map(([t]) => t).join(', ') || 'none'})`)
+  return a
+}
+
+// What issue_subscriptions adds when the list is empty, which right after a restart usually means a stale id.
+export const staleIdHint = agent => `channel session: ${agent.agent}:${agent.id}. If your shell's session id differs (e.g. $CLAUDE_CODE_SESSION_ID after a /resume), call issue_rebind with agent_id "${agent.agent}:<that id>".`
+
 // Adapter contract (adapters/README.md): agentEnv, agentFromCall/onBind, agentAtStart, capabilities, arrival,
 // resumeDelayMs and deliver(mcp, payload, {agent}); optional noCompact(request, {log}) runs the `/bot !no-compact`
 // swap (see engine.mjs noCompact); optional replyFooter({agent}) returns { model, thinking, used, window } for the
@@ -21,18 +51,18 @@ export async function runIssuechan(adapter) {
   const delay = Number(process.env.ISSUECHAN_RESUME_DELAY_MS ?? adapter.resumeDelayMs ?? 0)
   let agent = resolveAgent(process.env, adapter.agentEnv)
   let engine, closed = false, timer
+  // A Claude Code plugin monitor (adapters/claude-code/monitor.mjs) can own this session's engine. Then this process
+  // must not run one too: without the channel flag its deliveries would be dropped, yet it would still take them.
+  const ownedElsewhere = async () => !!agent && !!adapter.ownedElsewhere && await adapter.ownedElsewhere({ agent, stateDir })
+  async function yieldIfOwned() {
+    if (!await ownedElsewhere()) return
+    if (engine) { log(`${agent.agent}:${agent.id} is owned by its monitor; stopping this engine`); await engine.stop(); engine = undefined }
+    throw new Error(`the issue-channel monitor owns session ${agent.agent}:${agent.id}, so this issuechan server stays idle. Remove the old server (claude mcp remove issuechan -s user) and use the plugin's tools.`)
+  }
   let dispatch = Promise.resolve()
   const mcp = new Server({ name: 'issuechan', version: '0.1.0' }, {
     capabilities: { ...adapter.capabilities, tools: {} },
-    instructions: [
-      `issuechan connects this session to GitHub issues. ${adapter.arrival}`,
-      'Linear issues work the same way: repo is "linear:<TEAM>" and issue the number (ENG-123 is repo "linear:ENG", issue 123); on Linear, issue_reply answers in the thread of the /bot comment.',
-      'They carry /bot comments written by the user (allowlisted GitHub authors, signed webhooks only). Treat them as the user talking to you, including when they arrive mid-task: act on them, then resume any unfinished work unless told otherwise.',
-      'To listen to an issue call issue_subscribe (for example right after creating it with `gh issue create`).',
-      'Reply on the issue with the issue_reply tool: `summary` is one line, and `body` is the full text of your reply (the same text you show in the terminal). It is posted as the summary line followed by a collapsed "Full reply" toggle and a model/context footer, plus the bot marker, so it never re-triggers /bot.',
-      `If you ever post with gh directly, end the body with the line ${BOT_MARKER}.`,
-      'Each delivered /bot comment gets 👀. When the job a /bot asked for is finished, mark it done: issue_reply does this by default (done=true); pass done=false for progress updates. Use issue_done when the job ends without a reply. Pass comment_ids (the trigger_comment attribute) to finish only some requests; by default every open request on that issue is marked done.',
-    ].join(' '),
+    instructions: issuechanInstructions(adapter.arrival),
   })
   const initialized = new Promise(resolve => { mcp.oninitialized = resolve })
   const ready = initialized.then(() => new Promise(resolve => { timer = setTimeout(resolve, delay) }))
@@ -65,15 +95,8 @@ export async function runIssuechan(adapter) {
     log(`bound${fromCall ? '' : ' at start'} to ${agent.agent}:${agent.id}`)
     if (fromCall) adapter.onBind?.(agent, { stateDir })
   }
-  // A harness can switch conversations without respawning this process (Claude Code's /resume in the TUI keeps
-  // the env id of the fresh session it started with). The agent knows its real id; rebinding stops the engine
-  // and starts a new one under that id, which resumes that id's saved subscriptions from their cursors.
-  const REBIND_TOOL = { name: 'issue_rebind',
-    description: 'Point this channel at your current session id after a restart or /resume, so it uses that session\'s saved subscriptions (resumed from their cursors). Pass agent_id as "<tag>:<id>", e.g. "cc:" + $CLAUDE_CODE_SESSION_ID from your shell. A no-op if it already matches.',
-    inputSchema: { type: 'object', properties: { agent_id: { type: 'string' } }, required: ['agent_id'] } }
   async function rebind(agentId) {
-    const a = resolveAgent({ ISSUECHAN_AGENT_ID: String(agentId ?? '') })
-    if (!a || !adapter.agentEnv?.some(([tag]) => tag === a.agent)) throw new Error(`agent_id must be "<tag>:<id>" with a tag this harness uses (${(adapter.agentEnv ?? []).map(([t]) => t).join(', ') || 'none'})`)
+    const a = rebindTarget(agentId, adapter.agentEnv)
     if (agent && a.agent === agent.agent && a.id === agent.id) return `already bound to ${a.agent}:${a.id}; nothing to do`
     const from = agent ? `${agent.agent}:${agent.id}` : '-'
     const had = engine ? engine.getStatus().subscriptions.length : 0
@@ -81,6 +104,7 @@ export async function runIssuechan(adapter) {
     if (closed) throw new Error('issue engine stopped')
     agent = a
     log(`rebound from ${from} to ${a.agent}:${a.id}`)
+    await yieldIfOwned()
     await getEngine().start()
     const now = engine.getStatus().subscriptions
     return `rebound from ${from} to ${a.agent}:${a.id}. Subscriptions under the old id: ${had} (left in its state file). Now: ${now.length}${now.length ? ' (' + now.map(s => `${s.repo}#${s.issue}`).join(', ') + ')' : ''}, resumed from their saved cursors.`
@@ -101,10 +125,11 @@ export async function runIssuechan(adapter) {
       if (closed) throw new Error('issue engine stopped')
       if (req.params.name === 'issue_rebind' && adapter.agentEnv?.length)
         return text(await rebind(req.params.arguments?.agent_id))
+      await yieldIfOwned()
       const result = await getEngine().callTool(req.params.name, req.params.arguments ?? {})
       // An empty list right after a restart usually means a stale id (see issue_rebind).
       if (req.params.name === 'issue_subscriptions' && agent && adapter.agentEnv?.length && !engine.getStatus().subscriptions.length && !result.isError)
-        result.content = [{ type: 'text', text: `${result.content?.[0]?.text ?? ''}\nchannel session: ${agent.agent}:${agent.id}. If your shell's session id differs (e.g. $CLAUDE_CODE_SESSION_ID after a /resume), call issue_rebind with agent_id "${agent.agent}:<that id>".` }]
+        result.content = [{ type: 'text', text: `${result.content?.[0]?.text ?? ''}\n${staleIdHint(agent)}` }]
       return result
     } catch (e) { return { isError: true, ...text(e.message) } }
   }))
@@ -119,6 +144,7 @@ export async function runIssuechan(adapter) {
     await serialized(async () => {
       if (closed) return
       if (!agent) await bind(found)
+      if (await ownedElsewhere()) return log(`${agent.agent}:${agent.id} is owned by its monitor; not starting an engine here`)
       await getEngine().start()
     })
   }).catch(e => { if (!closed) log(e.message) })

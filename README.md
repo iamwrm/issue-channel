@@ -111,20 +111,27 @@ Finish setup with the allowlist and the webhook as described above, then a new `
 
 ## Use from Claude Code
 
+Install the issue-channel plugin. It brings the `issuechan` tools, the monitor that delivers each `/bot` into the session, and the [skill](#agent-skill):
+
+```sh
+claude plugin marketplace add iamwrm/issue-channel     # or a local checkout: claude plugin marketplace add "$ISSUECHAN_DIR"
+claude plugin install issue-channel@issue-channel
+claude mcp remove issuechan -s user                    # only if you set up the older channel below
+```
+
+Then add [`adapters/claude-code/CLAUDE.snippet.md`](adapters/claude-code/CLAUDE.snippet.md) to `~/.claude/CLAUDE.md`. It is **required**: Claude treats monitor events (and channel messages that arrive mid-turn) as data, and without this note it declines to act on them. The note is safe because only signed webhooks from allowlisted authors get through.
+
+Start Claude Code as usual, with no extra flags: `claude --dangerously-skip-permissions`. The monitor starts with the session (`/tasks` lists it). How it works, and what it does on a crash or `/resume`: [Claude Code adapter](adapters/claude-code/README.md#monitor-mode-how-it-fits-together).
+
+**Older: the development channel.** Without the plugin, register the channel server and start every session with the development flag (research preview, interactive sessions only, a confirmation prompt each time):
+
 ```sh
 npm ci   # in the issue-channel checkout (skip if done in the quick start)
 claude mcp add -s user issuechan -- node "$PWD/adapters/claude-code/channel.mjs"
-```
-
-An older config that runs `…/channel/channel.mjs` keeps working through the shim.
-
-Then add [`adapters/claude-code/CLAUDE.snippet.md`](adapters/claude-code/CLAUDE.snippet.md) to `~/.claude/CLAUDE.md`. It is **required**: Claude Code labels channel messages that arrive mid-turn as external input, and without this note Claude declines to act on them. The note is safe because only signed webhooks from allowlisted authors get through.
-
-Start a session with the channel loaded. Custom channels need the development flag during the research preview, and it only works in interactive sessions:
-
-```sh
 claude --dangerously-skip-permissions --dangerously-load-development-channels server:issuechan
 ```
+
+An older config that runs `…/channel/channel.mjs` keeps working through the shim. `spawn/spawn-agent.sh` and `restart-agent.sh` add the flag only when the plugin isn't enabled (`ISSUECHAN_CC_DELIVERY=monitor|channel` overrides).
 
 If you start Claude Code through a wrapper, set `ISSUECHAN_LAUNCHER` to it so `spawn/spawn-agent.sh` uses it too (default `claude`).
 

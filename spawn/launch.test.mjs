@@ -8,11 +8,13 @@ import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 const LAUNCH = fileURLToPath(new URL('./launch.sh', import.meta.url))
-const detectOnce = sid => spawnSync('bash', ['-c', `. "${LAUNCH}"; launch_detect ${sid} || exit 3; launch_cmd --resume ${sid}`], { encoding: 'utf8' })
+// Delivery pinned to the channel unless a test says otherwise: the real ~/.claude/settings.json must not decide.
+const detectOnce = (sid, delivery = 'channel') => spawnSync('bash', ['-c', `. "${LAUNCH}"; launch_detect ${sid} || exit 3; launch_cmd --resume ${sid}`],
+  { encoding: 'utf8', env: { ...process.env, ISSUECHAN_CC_DELIVERY: delivery } })
 // The fake agent takes a moment to start under load: retry while its session isn't visible yet.
-async function detect(sid, { until = r => r.status === 0 || /credential/.test(r.stderr) } = {}) {
+async function detect(sid, { until = r => r.status === 0 || /credential/.test(r.stderr), delivery } = {}) {
   let r
-  for (let i = 0; i < 25; i++) { r = detectOnce(sid); if (until(r)) break; await sleep(200) }
+  for (let i = 0; i < 25; i++) { r = detectOnce(sid, delivery); if (until(r)) break; await sleep(200) }
   return r
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -51,6 +53,29 @@ test('launch.sh: an exec wrapper leaves claude itself, with the settings the wra
   const r = await detect(sid)
   assert.equal(r.status, 0, r.stderr)
   assert.equal(r.stdout.trim(), `env CLAUDE_CODE_FROM_WRAPPER=1 ${join(f.dir, 'fakeclaude')} --dangerously-skip-permissions --dangerously-load-development-channels server:issuechan --resume ${sid}`)
+})
+
+test('launch.sh: with the issue-channel plugin (monitor delivery) server:issuechan is dropped and other dev channels kept', async t => {
+  const f = fixture(t)
+  const sid = '55555555-5555-4555-8555-555555555555'
+  await typed(`FAKE_SID=${sid} ${join(f.dir, 'fakeclaude')} --dangerously-load-development-channels server:issuechan server:other`, t)
+  const r = await detect(sid, { delivery: 'monitor' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(r.stdout.trim(), `${join(f.dir, 'fakeclaude')} --dangerously-skip-permissions --dangerously-load-development-channels server:other --resume ${sid}`)
+})
+
+test('launch.sh: monitor delivery and no other dev channel: no channel flag at all, and the plugin setting picks it', () => {
+  const home = mkdtempSync(fileURLToPath(new URL('./.launch-test-', import.meta.url)))
+  try {
+    const run = settings => {
+      if (settings) { spawnSync('mkdir', ['-p', join(home, '.claude')]); writeFileSync(join(home, '.claude/settings.json'), JSON.stringify(settings)) }
+      const env = { ...process.env, HOME: home }; delete env.ISSUECHAN_CC_DELIVERY; delete env.CLAUDE_CONFIG_DIR
+      return spawnSync('bash', ['-c', `. "${LAUNCH}"; launch_delivery; launch_fallback claude; launch_cmd`], { encoding: 'utf8', env }).stdout.trim()
+    }
+    assert.equal(run(), 'channel\nclaude --dangerously-skip-permissions --dangerously-load-development-channels server:issuechan')
+    assert.equal(run({ enabledPlugins: { 'issue-channel@issue-channel': true } }), 'monitor\nclaude --dangerously-skip-permissions')
+    assert.equal(run({ enabledPlugins: { 'issue-channel@issue-channel': false } }), 'channel\nclaude --dangerously-skip-permissions --dangerously-load-development-channels server:issuechan')
+  } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
 test('launch.sh: a credential in the start command is not repeated: detection gives up', async t => {
