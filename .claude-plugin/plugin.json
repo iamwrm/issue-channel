@@ -1,0 +1,28 @@
+{
+  "name": "issue-channel",
+  "version": "0.2.0",
+  "description": "GitHub and Linear /bot comments delivered into Claude Code as monitor events, with tools to reply, subscribe and mark requests done",
+  "author": {
+    "name": "iamwrm"
+  },
+  "repository": "https://github.com/iamwrm/issue-channel",
+  "license": "MIT",
+  "mcpServers": {
+    "issuechan": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/adapters/claude-code/run.sh",
+      "args": [
+        "mcp"
+      ]
+    }
+  },
+  "experimental": {
+    "monitors": [
+      {
+        "name": "issuechan",
+        "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/claude-code/run.sh\" monitor",
+        "description": "issuechan: the user's /bot comments (signed webhooks, allowlisted authors)",
+        "when": "always"
+      }
+    ]
+  }
+}

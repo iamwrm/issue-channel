@@ -2,6 +2,20 @@
 
 Notable changes to issue-channel, newest first. Decisions behind them are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 2026-11-29: Claude Code gets /bot through a plugin monitor
+
+[D18](docs/DECISIONS.md#d18-claude-code-gets-issuechan-through-a-plugin-monitor-not-the-development-channel)
+
+- **No development flag:** the repo is now a Claude Code plugin (`issue-channel@issue-channel`). Its `issuechan` monitor delivers each `/bot` into the session as a monitor event, so sessions start with plain `claude`: no `--dangerously-load-development-channels server:issuechan` and no confirmation prompt.
+- **`issue_read`:** Claude Code cuts monitor events at 500 characters, so an event is a notice (attributes and a preview) and the new `issue_read` tool returns the full delivery.
+- **Robust:** `run.sh` restarts the monitor if it crashes (Claude Code doesn't), finds node itself (no nvm on PATH needed) and installs the dependencies on first use. One monitor owns a session id at a time.
+- **Launch scripts:** `spawn-agent.sh` and `restart-agent.sh` add the channel flag only when the plugin isn't enabled (`ISSUECHAN_CC_DELIVERY=monitor|channel` overrides).
+- **Upgrade:**
+  1. `claude plugin marketplace add iamwrm/issue-channel` and `claude plugin install issue-channel@issue-channel`.
+  2. `claude mcp remove issuechan -s user`. Until you do, the old server stays idle in sessions the monitor owns.
+  3. Replace the issue-channel block in `~/.claude/CLAUDE.md` with the new [`CLAUDE.snippet.md`](adapters/claude-code/CLAUDE.snippet.md).
+  4. Start new sessions without the channel flag.
+
 ## 2026-11-28: the server is a Cloudflare Worker
 
 [#28](https://github.com/iamwrm/issue-channel/pull/28) · [D17](docs/DECISIONS.md#d17-the-server-is-a-cloudflare-worker-with-one-durable-object)

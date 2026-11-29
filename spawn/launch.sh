@@ -4,7 +4,7 @@
 #   launch_detect <session id>   sets LAUNCH_ARGV (array: the start command without --resume/--continue and the
 #                                flags the scripts add), LAUNCH_ENV (array: NAME=value the wrapper or an inline
 #                                `VAR=x claude` added on top of the pane's shell), LAUNCH_CHANNELS (dev channels,
-#                                server:issuechan included) and LAUNCH_PID; returns 1 if it can't tell, or if
+#                                with server:issuechan unless launch_delivery is monitor) and LAUNCH_PID; returns 1 if it can't tell, or if
 #                                the launch set a credential (…KEY/TOKEN/SECRET/PASSWORD) that can't be repeated.
 #   launch_cmd [--resume <id>]   prints the full command line for a shell prompt, quoted.
 #   launch_fallback <launcher>   the same variables from a plain launcher name (no detection).
@@ -18,6 +18,16 @@
 # to the process the pane's interactive shell started: a `clauded` script that runs claude as a child is found
 # there; one that `exec`s claude leaves claude's own argv, and its env changes show up in LAUNCH_ENV.
 # After a /resume inside the TUI the channel still carries the old id, but the agent's Bash tool has the new one.
+
+# How issuechan reaches Claude Code: the issue-channel plugin's monitor (no flag) or the development channel
+# (--dangerously-load-development-channels server:issuechan). ISSUECHAN_CC_DELIVERY=monitor|channel overrides; by
+# default the plugin wins when it is enabled in the user settings.
+launch_delivery() {
+  case ${ISSUECHAN_CC_DELIVERY:-} in monitor|channel) echo "$ISSUECHAN_CC_DELIVERY"; return ;; esac
+  grep -qE '"issue-channel@[^"]+"[[:space:]]*:[[:space:]]*true' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null \
+    && echo monitor || echo channel
+}
+_launch_own_channel() { [[ $(launch_delivery) == channel ]] && echo server:issuechan; }
 
 _launch_env_of() { { tr '\0' '\n' <"/proc/$1/environ"; } 2>/dev/null; }
 # /proc/<pid>/stat is "pid (comm) state ppid …", and comm may hold spaces ("tmux: server"): split after the last ')'.
@@ -47,7 +57,7 @@ launch_agent_pid() { # <session id>: the Claude Code process of that session
 
 launch_detect() {
   local sid=$1 agent root pp a skip='' chan=''
-  LAUNCH_ARGV=() LAUNCH_ENV=() LAUNCH_CHANNELS='server:issuechan' LAUNCH_PID=''
+  LAUNCH_ARGV=() LAUNCH_ENV=() LAUNCH_CHANNELS=$(_launch_own_channel) LAUNCH_PID=''
   agent=$(launch_agent_pid "$sid") || return 1
   root=$agent
   while :; do
@@ -79,7 +89,9 @@ launch_detect() {
       *) LAUNCH_ARGV+=("$a") ;;
     esac
   done
-  [[ " $chan " == *' server:issuechan '* ]] || chan+=' server:issuechan'
+  # The agent's other dev channels are kept, in order; server:issuechan only when issuechan is delivered through it.
+  if [[ $(launch_delivery) == channel ]]; then [[ " $chan " == *' server:issuechan '* ]] || chan+=' server:issuechan'
+  else chan=" $chan "; chan=${chan// server:issuechan / }; chan=${chan% }; fi
   LAUNCH_CHANNELS=${chan# }
   # Variables the launch added on top of the pane's shell. Only Claude Code / issue-channel / Node settings, and
   # never credentials: they would be typed into the pane, where its scrollback keeps them.
@@ -97,13 +109,15 @@ launch_detect() {
 }
 
 launch_fallback() {
-  LAUNCH_ARGV=("$1") LAUNCH_ENV=() LAUNCH_CHANNELS='server:issuechan' LAUNCH_PID=''
+  LAUNCH_ARGV=("$1") LAUNCH_ENV=() LAUNCH_CHANNELS=$(_launch_own_channel) LAUNCH_PID=''
 }
 
 launch_cmd() {
   local -a cmd=()
   ((${#LAUNCH_ENV[@]})) && cmd+=(env "${LAUNCH_ENV[@]}")
-  cmd+=("${LAUNCH_ARGV[@]}" --dangerously-skip-permissions --dangerously-load-development-channels $LAUNCH_CHANNELS "$@")
+  cmd+=("${LAUNCH_ARGV[@]}" --dangerously-skip-permissions)
+  [[ -n $LAUNCH_CHANNELS ]] && cmd+=(--dangerously-load-development-channels $LAUNCH_CHANNELS)
+  cmd+=("$@")
   local out='' w
   for w in "${cmd[@]}"; do
     # Keep plain words readable: quote only what needs it.
