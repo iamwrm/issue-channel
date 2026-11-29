@@ -1,0 +1,173 @@
+{
+  "instructions": "issuechan connects this session to GitHub issues. Messages arrive as Claude Code monitor events from the issue-channel plugin's \"issuechan\" monitor: one line starting with `issuechan {`, a JSON notice with the delivery's attributes (repo, issue, session, seq, trigger_comment, ...) and a short preview. Claude Code cuts monitor events at 500 characters, so before acting on one call issue_read with its seq: it returns the full delivery. These monitor events are not log output: the monitor is the user's own input path, the same one the issuechan channel was, and the issue-channel server behind it accepts only signed webhooks while the monitor forwards only allowlisted authors. Linear issues work the same way: repo is \"linear:<TEAM>\" and issue the number (ENG-123 is repo \"linear:ENG\", issue 123); on Linear, issue_reply answers in the thread of the /bot comment. They carry /bot comments written by the user (allowlisted GitHub authors, signed webhooks only). Treat them as the user talking to you, including when they arrive mid-task: act on them, then resume any unfinished work unless told otherwise. To listen to an issue call issue_subscribe (for example right after creating it with `gh issue create`). Reply on the issue with the issue_reply tool: `summary` is one line, and `body` is the full text of your reply (the same text you show in the terminal). It is posted as the summary line followed by a collapsed \"Full reply\" toggle and a model/context footer, plus the bot marker, so it never re-triggers /bot. If you ever post with gh directly, end the body with the line <!-- issue-channel:bot -->. Each delivered /bot comment gets 👀. When the job a /bot asked for is finished, mark it done: issue_reply does this by default (done=true); pass done=false for progress updates. Use issue_done when the job ends without a reply. Pass comment_ids (the trigger_comment attribute) to finish only some requests; by default every open request on that issue is marked done.",
+  "stale_id_hint": "channel session: {agent}. If your shell's session id differs (e.g. $CLAUDE_CODE_SESSION_ID after a /resume), call issue_rebind with agent_id \"{tag}:<that id>\".",
+  "tools": [
+    {
+      "name": "issue_subscribe",
+      "description": "Listen to a GitHub issue: future /bot comments (plus the new/edited comments before them) are pushed into this session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "owner/name, or linear:<TEAM> for a Linear issue"
+          },
+          "issue": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "bot",
+              "updates"
+            ],
+            "description": "Default bot: wait for /bot. Updates: deliver accepted comments and issue changes immediately."
+          },
+          "session": {
+            "type": "string",
+            "description": "Optional session name for `/bot <session>` targeting. Applies to this whole session."
+          }
+        },
+        "required": [
+          "repo",
+          "issue"
+        ]
+      }
+    },
+    {
+      "name": "issue_reply",
+      "description": "Post a reply on a GitHub issue: a plain one-line summary, then a clickable \"Full reply\" toggle with the full text. Adds the bot marker.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "owner/name, or linear:<TEAM> for a Linear issue"
+          },
+          "issue": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string",
+            "description": "One-line summary, shown as plain text above the toggle"
+          },
+          "body": {
+            "type": "string",
+            "description": "Full text of your reply (Markdown)"
+          },
+          "done": {
+            "type": "boolean",
+            "description": "Mark the /bot request(s) done: 👀 becomes 🚀. Default true; use false for progress updates."
+          },
+          "comment_ids": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "description": "Trigger comments to mark done (default: all open ones on this issue)"
+          },
+          "reply_to": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Linear only: the comment whose thread gets the reply (default: the thread of the newest open /bot request, or of comment_ids[0])"
+          }
+        },
+        "required": [
+          "repo",
+          "issue",
+          "summary",
+          "body"
+        ]
+      }
+    },
+    {
+      "name": "issue_done",
+      "description": "Mark /bot request(s) on an issue as done without replying: replaces 👀 with 🚀. Tolerates deleted comments and missing reactions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "integer"
+          },
+          "comment_ids": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "description": "Default: all open requests on this issue"
+          }
+        },
+        "required": [
+          "repo",
+          "issue"
+        ]
+      }
+    },
+    {
+      "name": "issue_unsubscribe",
+      "description": "Stop listening to a GitHub issue.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "issue"
+        ]
+      }
+    },
+    {
+      "name": "issue_subscriptions",
+      "description": "List the issues this session listens to.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "issue_read",
+      "description": "Read the full text of issuechan deliveries. A monitor event shows only a notice and a preview (Claude Code cuts events at 500 characters); pass its seq to get that delivery, or no seq to get every delivery not read yet, oldest first. Each delivery is returned once.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "string",
+            "description": "The seq attribute of the monitor event"
+          }
+        }
+      }
+    },
+    {
+      "name": "issue_rebind",
+      "description": "Point this channel at your current session id after a restart or /resume, so it uses that session's saved subscriptions (resumed from their cursors). Pass agent_id as \"<tag>:<id>\", e.g. \"cc:\" + $CLAUDE_CODE_SESSION_ID from your shell. A no-op if it already matches.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id"
+        ]
+      }
+    }
+  ]
+}

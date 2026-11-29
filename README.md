@@ -124,7 +124,7 @@ Finish setup with the allowlist and the webhook as described above, then a new `
 
 ## Use from Claude Code
 
-Install the issue-channel plugin. It brings the `issuechan` tools, the monitor that delivers each `/bot` into the session, and the [skill](#agent-skill):
+Install the issue-channel plugin. It brings the `issuechan` tools, the monitor that delivers each `/bot` into the session, and the [skill](#agent-skill). It needs [Go](https://go.dev/dl/) to build its two small binaries on first use (about 25 MB per session, together), and node ≥ 24, which runs the engine one step at a time:
 
 ```sh
 claude plugin marketplace add iamwrm/issue-channel     # or a local checkout: claude plugin marketplace add "$ISSUECHAN_DIR"

@@ -1,6 +1,6 @@
 {
   "name": "issue-channel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "GitHub and Linear /bot comments delivered into Claude Code as monitor events, with tools to reply, subscribe and mark requests done",
   "author": {
     "name": "iamwrm"

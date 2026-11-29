@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// One engine step for the Go monitor (go/, issuechan-cc): it stays resident (a few MB), and runs this only when an
+// event arrives or a tool is called, so node is not kept in memory between them. The state file is the only state:
+//   node step.mjs sync <repo> <issue>   process everything since that subscription's last delivery; each delivery
+//                                       is written to the inbox, then printed as its monitor event line (stdout)
+//   node step.mjs call <tool>           run one tool, arguments as JSON on stdin; prints the MCP result as JSON
+// Identity from CLAUDE_CODE_SESSION_ID; ISSUECHAN_CONNECTED lists the "<repo>#<issue>" keys the monitor polls.
+// Imports nothing outside the repo, so the plugin needs no node_modules for this path.
+import fs from 'node:fs'
+import { stateDir as defaultStateDir } from '../../core/config.mjs'
+import { resolveAgent } from '../../core/lib.mjs'
+import { createIssueEngine } from '../../core/engine.mjs'
+import adapter from './adapter.mjs'
+import { eventLine, writeInbox } from './monitor-proto.mjs'
+
+const log = (...a) => console.error('[issuechan step]', ...a)
+const [mode, ...rest] = process.argv.slice(2)
+const agent = resolveAgent(process.env, adapter.agentEnv)
+if (!agent) { log('no CLAUDE_CODE_SESSION_ID'); process.exit(2) }
+const stateDir = defaultStateDir()
+const connected = new Set((process.env.ISSUECHAN_CONNECTED ?? '').split(',').filter(Boolean))
+const write = s => new Promise((resolve, reject) => process.stdout.write(s, e => e ? reject(e) : resolve()))
+
+const engine = createIssueEngine({ agent, stateDir, log, once: true, connected: key => connected.has(key),
+  deliver: async payload => { writeInbox(stateDir, agent, payload); await write(eventLine(payload)) },
+  replyFooter: () => adapter.replyFooter({ agent }),
+  onNoCompact: request => adapter.noCompact(request, { log }) })
+
+let code = 0
+try {
+  if (mode === 'sync') {
+    const [repo, issue] = rest
+    const r = await engine.sync(repo, /^\d+$/.test(issue) ? Number(issue) : issue)
+    // For the monitor, not Claude: where its next long poll starts. Not an "issuechan " line, so never forwarded.
+    await write(`issuechan-step ${JSON.stringify(r)}\n`)
+  } else if (mode === 'call') {
+    const args = JSON.parse(fs.readFileSync(0, 'utf8') || '{}')
+    await write(JSON.stringify(await engine.callTool(rest[0], args)) + '\n')
+  } else { log(`usage: step.mjs sync <repo> <issue> | call <tool>`); code = 2 }
+} catch (e) { log(e.message); code = 1 }
+await engine.stop()
+process.exit(code)

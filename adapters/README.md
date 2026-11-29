@@ -5,7 +5,7 @@ issuechan has one transport-neutral engine (`core/engine.mjs`) with the same fiv
 | | What | Claude Code (`claude-code/`) | Codex (`codex/`) |
 |---|---|---|---|
 | who | `agentEnv`: `[[agentTag, ENV_VAR]]` holding the session id (reply tag, state file name), or `agentFromCall(params)` when the harness passes it only with tool calls | `cc` ← `CLAUDE_CODE_SESSION_ID` | `codex` ← the first tool call's `_meta.threadId` |
-| how | `deliver(mcp, { content, meta }, { agent })`: push one `/bot` delivery into the session; throw to have the core retry it | `notifications/claude/channel`; with the plugin, a monitor event notice plus `issue_read` instead ([monitor mode](claude-code/README.md#monitor-mode-how-it-fits-together)) | app-server `turn/start` / `turn/steer` |
+| how | `deliver(mcp, { content, meta }, { agent })`: push one `/bot` delivery into the session; throw to have the core retry it | `notifications/claude/channel`; with the plugin, a monitor event notice plus `issue_read` instead, from a Go monitor that runs the engine in `once` mode one step at a time ([monitor mode](claude-code/README.md#monitor-mode-how-it-fits-together)) | app-server `turn/start` / `turn/steer` |
 | setup | `capabilities`, `arrival` (first instructions sentence), `resumeDelayMs` | `claude/channel` capability, `<channel source="issuechan">`, 3000 ms | none, "arrives as a user message", 0 |
 | binding (optional) | `onBind(agent, { stateDir })` after a tool call binds; `agentAtStart({ stateDir })` to bind before any tool call, so saved subscriptions auto-resume | — | claims the thread; after an app-server restart, binds to the one unclaimed loaded thread in its cwd |
 

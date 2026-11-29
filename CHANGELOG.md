@@ -2,6 +2,15 @@
 
 Notable changes to issue-channel, newest first. Decisions behind them are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 2026-11-29: the Claude Code plugin idles at about 25 MB instead of 165 MB
+
+[#32](https://github.com/iamwrm/issue-channel/pull/32) · [D19](docs/DECISIONS.md#d19-the-resident-claude-code-parts-are-go-node-runs-one-engine-step-at-a-time)
+
+- **Go binaries:** the monitor and the MCP server are now two small Go binaries, `issuechan-monitor` and `issuechan-mcp`. `run.sh` builds them on first use, and node runs the engine only for one step at a time (`step.mjs`). An idle session uses about 25 MB for issue-channel, down from 165 MB.
+- **Same behaviour:** same tools, notices, `issue_read`, rebind and crash restart. The engine gains a `once` mode, and `issue_subscriptions` reports the monitor's connection state.
+- **Removed:** the node `monitor.mjs` and `mcp.mjs`. The plugin no longer installs `node_modules`.
+- **Upgrade:** install Go (`brew install go`, or from go.dev), then restart Claude Code.
+
 ## 2026-11-29: flood protection for the Worker
 
 [#34](https://github.com/iamwrm/issue-channel/pull/34) · [D20](docs/DECISIONS.md#d20-the-worker-gates-requests-before-the-durable-object)

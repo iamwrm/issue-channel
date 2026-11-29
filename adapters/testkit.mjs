@@ -70,16 +70,17 @@ export async function startServer() {
   const registered = async issue =>
     (await api('GET', `/api/subscriptions?repo=${encodeURIComponent(REPO)}&issue=${issue}`)).subscriptions.map(s => s.session).sort()
 
-  // Start an adapter entry as an MCP server; `env` adds harness-specific variables, `cwd` sets its directory.
+  // Start an adapter entry as an MCP server; `env` adds harness-specific variables, `cwd` sets its directory,
+  // `command`/`args` run something other than `node <entry>` (the Go binary).
   // Collects Claude Code channel notifications in `got` (other harnesses deliver out of band).
-  async function start(entry, env = {}, { cwd } = {}) {
+  async function start(entry, env = {}, { cwd, command = process.execPath, args = [entry] } = {}) {
     const client = new Client({ name: 'test', version: '0' }, { capabilities: {} })
     const got = []
     client.fallbackNotificationHandler = async n => {
       if (n.method === 'notifications/claude/channel') got.push({ at: Date.now(), ...n.params })
     }
     const transport = new StdioClientTransport({
-      command: process.execPath, args: [entry], stderr: 'ignore', cwd,
+      command, args, stderr: 'ignore', cwd,
       env: {
         PATH: process.env.PATH, ISSUECHAN_URL: base, ISSUECHAN_API_KEY: KEY, ISSUECHAN_STATE_DIR: stateDir,
         ISSUECHAN_ALLOWED_AUTHORS: 'me', ISSUECHAN_REACTION: '', ISSUECHAN_DONE_REACTION: '', ...env,

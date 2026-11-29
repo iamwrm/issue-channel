@@ -1,3 +1,4 @@
 node_modules/
 .wrangler/
-.npm-install.lock
+adapters/claude-code/go/bin/
+adapters/claude-code/go/.build.lock

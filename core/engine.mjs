@@ -57,6 +57,9 @@ export function createIssueEngine(options = {}) {
   const LINEAR_DONE = env.ISSUECHAN_LINEAR_DONE ?? 'reaction'
   const POLL_TIMEOUT_S = 50
   const deliver = options.deliver
+  // One-shot mode (the Claude Code monitor's Go binary runs the engine per event batch and per tool call): no long
+  // polls, no unregistering on stop (the resident monitor keeps the registrations alive), reactions awaited on stop.
+  const once = !!options.once
   if (typeof deliver !== 'function') throw new Error('deliver callback is required')
   const controller = new AbortController()
   const subs = new Map()
@@ -154,7 +157,7 @@ export function createIssueEngine(options = {}) {
   }
   async function unregister(s, name = session) {
     const body = registration(s, name), key = JSON.stringify(body)
-    if (!registrations.has(key)) return
+    if (!once && !registrations.has(key)) return // in once mode this process never saw the register
     await api('DELETE', '/api/subscriptions', body)
     registrations.delete(key)
   }
@@ -179,18 +182,11 @@ export function createIssueEngine(options = {}) {
       return `already subscribed to ${key} as session ${session}; mode=${current.mode} connected=${current.connected}`
     }
     if (!API_KEY) throw new Error(`no API key: set ISSUECHAN_API_KEY or API_KEY in ${ENV_FILE}`)
-    let allowed = ALLOWED.length ? ALLOWED : [repo.split('/')[0]]
-    if (isLinear(repo)) {
-      const linearFile = env.ISSUECHAN_LINEAR_ENV_FILE ?? rawLinear.envFile()
-      allowed = csv(env.ISSUECHAN_LINEAR_ALLOWED ?? readEnvFile(linearFile).LINEAR_ALLOWED_AUTHORS)
-      if (!allowed.length) throw new Error(`no Linear allowlist: set LINEAR_ALLOWED_AUTHORS (emails) in ${linearFile} or ISSUECHAN_LINEAR_ALLOWED`)
-    }
+    const allowed = allowedFor(repo)
     const saved = loadState().subs[key]
     const from = saved?.flushed ?? (await api('GET', '/api/cursor')).seq
     if (!Number.isSafeInteger(from) || from < 0) throw new Error('invalid server cursor')
-    const s = { repo, issue, mode: mode ?? saved?.mode ?? 'bot', cursor: from, flushed: from,
-      buffer: new IssueBuffer({ allowedAuthors: allowed }), controller: new AbortController(), connected: false,
-      registered: false, queried: false, open: new Set(saved?.open ?? []), roots: new Map(Object.entries(saved?.roots ?? {})), reacting: new Map(), resetBy: saved?.resetBy }
+    const s = makeSub(repo, issue, mode ?? saved?.mode ?? 'bot', from, saved, allowed)
     // Registration failure must not create a durable subscription or report healthy.
     try {
       if (saved) await replayDelivered(s)
@@ -207,8 +203,21 @@ export function createIssueEngine(options = {}) {
       throw e
     }
     notify()
-    void pollLoop(s)
+    if (!once) void pollLoop(s)
     return `subscribed to ${key} as session "${session}" from cursor ${from}${saved ? ' (resumed)' : ''}; ${s.mode === 'updates' ? 'updates' : '/bot comments'} from ${allowed.map(a => '@' + a).join(', ')} will be delivered here; mode=${s.mode} connected=${s.connected}`
+  }
+  function allowedFor(repo) {
+    if (!isLinear(repo)) return ALLOWED.length ? ALLOWED : [repo.split('/')[0]]
+    const linearFile = env.ISSUECHAN_LINEAR_ENV_FILE ?? rawLinear.envFile()
+    const allowed = csv(env.ISSUECHAN_LINEAR_ALLOWED ?? readEnvFile(linearFile).LINEAR_ALLOWED_AUTHORS)
+    if (!allowed.length) throw new Error(`no Linear allowlist: set LINEAR_ALLOWED_AUTHORS (emails) in ${linearFile} or ISSUECHAN_LINEAR_ALLOWED`)
+    return allowed
+  }
+  function makeSub(repo, issue, mode, from, saved, allowed = allowedFor(repo)) {
+    return { repo, issue, mode, cursor: from, flushed: from,
+      buffer: new IssueBuffer({ allowedAuthors: allowed }), controller: new AbortController(),
+      connected: once ? !!options.connected?.(keyOf(repo, issue)) : false,
+      registered: false, queried: false, open: new Set(saved?.open ?? []), roots: new Map(Object.entries(saved?.roots ?? {})), reacting: new Map(), resetBy: saved?.resetBy }
   }
   async function replayDelivered(s) {
     let since = 0
@@ -225,6 +234,39 @@ export function createIssueEngine(options = {}) {
     }
   }
   const active = s => !stopped && !stateError && !s.controller.signal.aborted && subs.get(keyOf(s.repo, s.issue)) === s
+  // One query (a long poll when `timeout` > 0) and the processing of what it returns. Returns the events.
+  async function pollPass(s, timeout, signal = controller.signal) {
+    const { events, next } = await api('POST', '/api/events/query', {
+      since: s.cursor, timeout, limit: 200,
+      filter: { repo: s.repo, issue: s.issue, event: ['issue_comment', 'issues'] },
+    }, signal)
+    if (!active(s)) return []
+    if (!Array.isArray(events) || !Number.isSafeInteger(next) || next < s.cursor || events.some(ev => !Number.isSafeInteger(ev.seq) || ev.seq > next)) throw new Error('invalid events response')
+    await serialize(async () => {
+      if (!active(s)) return
+      s.queried = true
+      for (const ev of events) {
+        if (!active(s)) return
+        if (ev.seq <= s.cursor) continue
+        // An unsuccessful delivery must undo *all* mutations of this event,
+        // including edit-back no-ops and a trigger already present in the buffer.
+        const before = s.buffer.clone()
+        try {
+          const trig = s.buffer.add(ev)
+          const items = s.buffer.peek()
+          if (trig || (s.mode === 'updates' && items.some(it => it.seq === ev.seq))) await maybeDeliver(s, trig, ev)
+          if (!active(s)) return
+          s.cursor = ev.seq
+        } catch (e) { if (active(s)) s.buffer = before; throw e }
+      }
+      if (!active(s)) return
+      s.cursor = Math.max(s.cursor, next)
+      s.connected = true
+      s.error = undefined
+      notify()
+    })
+    return events
+  }
   async function pollLoop(s) {
     let backoff = 1000, lastHeartbeat = Date.now()
     const signal = AbortSignal.any([controller.signal, s.controller.signal])
@@ -234,35 +276,7 @@ export function createIssueEngine(options = {}) {
           await serialize(async () => { if (active(s)) await register(s) })
           lastHeartbeat = Date.now()
         }
-        const { events, next } = await api('POST', '/api/events/query', {
-          since: s.cursor, timeout: s.queried ? POLL_TIMEOUT_S : 0, limit: 200,
-          filter: { repo: s.repo, issue: s.issue, event: ['issue_comment', 'issues'] },
-        }, signal)
-        if (!active(s)) break
-        if (!Array.isArray(events) || !Number.isSafeInteger(next) || next < s.cursor || events.some(ev => !Number.isSafeInteger(ev.seq) || ev.seq > next)) throw new Error('invalid events response')
-        await serialize(async () => {
-          if (!active(s)) return
-          s.queried = true
-          for (const ev of events) {
-            if (!active(s)) return
-            if (ev.seq <= s.cursor) continue
-            // An unsuccessful delivery must undo *all* mutations of this event,
-            // including edit-back no-ops and a trigger already present in the buffer.
-            const before = s.buffer.clone()
-            try {
-              const trig = s.buffer.add(ev)
-              const items = s.buffer.peek()
-              if (trig || (s.mode === 'updates' && items.some(it => it.seq === ev.seq))) await maybeDeliver(s, trig, ev)
-              if (!active(s)) return
-              s.cursor = ev.seq
-            } catch (e) { if (active(s)) s.buffer = before; throw e }
-          }
-          if (!active(s)) return
-          s.cursor = Math.max(s.cursor, next)
-          s.connected = true
-          s.error = undefined
-          notify()
-        })
+        const events = await pollPass(s, s.queried ? POLL_TIMEOUT_S : 0, signal)
         backoff = 1000
         // Protect against a misconfigured/non-long-polling server spinning on empty queries.
         if (!events.length) await sleep(25, signal)
@@ -276,6 +290,18 @@ export function createIssueEngine(options = {}) {
         backoff = Math.min(backoff * 2, 30000)
       }
     }
+  }
+  // Once mode: bring one saved subscription up to date (rebuild what was delivered, then process everything since
+  // its last delivery, without waiting). Returns the events read and the cursor reached (where the next poll starts).
+  async function sync(repo, issue) {
+    if (!once) throw new Error('sync is for once mode')
+    await start()
+    const s = subs.get(keyOf(repo, issue))
+    if (!s) return { events: 0, cursor: null }
+    await replayDelivered(s)
+    let n = 0
+    for (;;) { const evs = await pollPass(s, 0); n += evs.length; if (evs.length < 200) break }
+    return { events: n, cursor: s.cursor }
   }
   // Consume the buffer up to `ev` without delivering it to this session.
   function skip(s, ev) {
@@ -420,6 +446,12 @@ export function createIssueEngine(options = {}) {
       check()
       const state = loadState()
       if (state.session && !explicitSession && !renamed) session = state.session
+      if (once) {
+        for (const [key, s] of Object.entries(state.subs)) {
+          try { subs.set(key, makeSub(s.repo, s.issue, s.mode ?? 'bot', s.flushed, s)) } catch (e) { log(`${key}: ${e.message}`) }
+        }
+        return
+      }
       if (agent) for (const [key, s] of Object.entries(state.subs)) restoring.set(key, {
         repo: s.repo, issue: s.issue, mode: s.mode ?? 'bot', connected: false, cursor: s.flushed, openRequests: [...(s.open ?? [])],
       })
@@ -450,6 +482,12 @@ export function createIssueEngine(options = {}) {
   }
   function stop() {
     if (stopPromise) return stopPromise
+    // Once mode: let reactions started in this step finish, then stop without touching the registrations.
+    if (once) return (stopPromise = Promise.allSettled([...subs.values()].flatMap(s => [...s.reacting.values()])).then(() => {
+      stopped = true
+      controller.abort()
+      for (const s of subs.values()) s.controller.abort()
+    }))
     stopped = true
     controller.abort()
     for (const s of subs.values()) { s.controller.abort(); s.connected = false }
@@ -552,7 +590,7 @@ export function createIssueEngine(options = {}) {
     return lines.join('\n')
   }
 
-  return { start, stop, callTool, getStatus }
+  return { start, stop, callTool, getStatus, sync }
 }
 
 // Schemas are shared by MCP and native clients.

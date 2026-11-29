@@ -1,7 +1,8 @@
-// Integration tests for monitor mode: monitor.mjs (owns the engine, prints deliveries as monitor event lines) and
-// mcp.mjs (the plugin's tools, forwarded over the socket), against the real server (in-memory db). No GitHub calls.
+// Integration tests for the issue-channel plugin's Claude Code parts, started the way the plugin starts them: run.sh
+// with go/bin/issuechan-{monitor,mcp}, which run step.mjs per event batch and per tool call. Against the real server
+// (in-memory db); no GitHub calls. Skipped when the binaries aren't built (sh run.sh builds them if Go is installed).
 import { fileURLToPath } from 'node:url'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -11,6 +12,10 @@ import { KEY, REPO, sleep, until, startServer } from '../testkit.mjs'
 import { EVENT_PREFIX, alive, eventLine, request, socketPath } from './monitor-proto.mjs'
 
 const here = f => fileURLToPath(new URL(f, import.meta.url))
+const RUN = here('./run.sh')
+const built = fs.existsSync(here('./go/bin/issuechan-monitor')) && fs.existsSync(here('./go/bin/issuechan-mcp'))
+const skip = !built && 'go/bin is not built (sh adapters/claude-code/run.sh mcp builds it when Go is installed)'
+const IMPL_ENV = { ISSUECHAN_NODE: process.execPath, ISSUECHAN_POLL_TIMEOUT_S: '5' }
 let t
 before(async () => { t = await startServer() })
 after(() => t.close())
@@ -19,8 +24,8 @@ const env = id => ({ PATH: process.env.PATH, HOME: process.env.HOME, ISSUECHAN_U
   ISSUECHAN_ALLOWED_AUTHORS: 'me', ISSUECHAN_REACTION: '', ISSUECHAN_DONE_REACTION: '', CLAUDE_CODE_SESSION_ID: id })
 
 // What Claude Code does with a plugin monitor: run the command and turn each stdout line into an event.
-function monitor(id, { cmd = [process.execPath, here('./monitor.mjs')], extra = {} } = {}) {
-  const p = spawn(cmd[0], cmd.slice(1), { env: { ...env(id), ...extra }, stdio: ['ignore', 'pipe', 'pipe'] })
+function monitor(id, { extra = {} } = {}) {
+  const p = spawn('sh', [RUN, 'monitor'], { env: { ...env(id), ...IMPL_ENV, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] })
   const events = [], lines = []
   let buf = '', err = ''
   p.stdout.on('data', d => {
@@ -46,9 +51,9 @@ test('eventLine: one line under 500 characters (Claude Code cuts events there): 
   }
 })
 
-const mcp = (id, extra = {}) => t.start(here('./mcp.mjs'), { ...env(id), ISSUECHAN_MONITOR_WAIT_MS: '3000', ...extra })
+const mcp = (id, extra = {}) => t.start(RUN, { ...env(id), ...IMPL_ENV, ISSUECHAN_MONITOR_WAIT_MS: '3000', ...extra }, { command: 'sh', args: [RUN, 'mcp'] })
 
-test('a /bot is one monitor event line; the tools work through the plugin MCP server, which has no channel capability', async () => {
+test('a /bot is one monitor event line; the tools work through the plugin MCP server, which has no channel capability', { skip }, async () => {
   const id = crypto.randomUUID()
   const m = monitor(id)
   const c = await mcp(id)
@@ -69,12 +74,16 @@ test('a /bot is one monitor event line; the tools work through the plugin MCP se
     assert.match(full, new RegExp(`^\\[seq ${ev.seq} · o/r#11 · trigger_comment ${cid}\\]\\n`))
     assert.match(full, /\/bot hello\nsecond line/, 'the full delivery, newlines kept')
     assert.match(await c.call('issue_read', { seq: ev.seq }), /No unread issuechan deliveries/, 'returned once')
+    const cid2 = await t.comment(11, '/bot numeric seq')
+    assert.ok(await until(() => m.events.length === 2))
+    assert.match(await c.call('issue_read', { seq: Number(m.events[1].seq) }), /\/bot numeric seq/, 'a numeric seq works too')
+    assert.equal(m.events[1].trigger_comment, String(cid2))
     assert.match(await c.call('issue_subscriptions', {}), /o\/r#11/)
     await c.call('issue_unsubscribe', { repo: REPO, issue: 11 })
   } finally { await c.close(); await m.close() }
 })
 
-test('a long delivery: the notice stays under 500 characters and issue_read returns all of it, even after a restart', async () => {
+test('a long delivery: the notice stays under 500 characters and issue_read returns all of it, even after a restart', { skip }, async () => {
   const id = crypto.randomUUID()
   let m = monitor(id)
   const c = await mcp(id)
@@ -95,7 +104,7 @@ test('a long delivery: the notice stays under 500 characters and issue_read retu
   } finally { await c.close(); await m.close() }
 })
 
-test('the monitor resumes saved subscriptions from their cursors at start', async () => {
+test('the monitor resumes saved subscriptions from their cursors at start', { skip }, async () => {
   const id = crypto.randomUUID()
   const { seq } = await t.api('GET', '/api/cursor')
   fs.writeFileSync(path.join(t.stateDir, `cc-${id}.json`), JSON.stringify({ session: 'default', subs: { [`${REPO}#12`]: { repo: REPO, issue: 12, flushed: seq, open: [] } } }))
@@ -107,7 +116,7 @@ test('the monitor resumes saved subscriptions from their cursors at start', asyn
   } finally { await m.close() }
 })
 
-test('issue_rebind moves the monitor to the real session id (TUI /resume) and resumes that id\'s subscriptions', async () => {
+test('issue_rebind moves the monitor to the real session id (TUI /resume) and resumes that id\'s subscriptions', { skip }, async () => {
   const fresh = crypto.randomUUID(), real = crypto.randomUUID()
   const { seq } = await t.api('GET', '/api/cursor')
   fs.writeFileSync(path.join(t.stateDir, `cc-${real}.json`), JSON.stringify({ session: 'default', subs: { [`${REPO}#13`]: { repo: REPO, issue: 13, flushed: seq, open: [] } } }))
@@ -128,7 +137,7 @@ test('issue_rebind moves the monitor to the real session id (TUI /resume) and re
   } finally { await c.close(); await m.close() }
 })
 
-test('the old channel server stays idle while a monitor owns the session, so it cannot take its deliveries', async () => {
+test('the old channel server stays idle while a monitor owns the session, so it cannot take its deliveries', { skip }, async () => {
   const id = crypto.randomUUID()
   const m = monitor(id)
   try {
@@ -147,34 +156,34 @@ test('the old channel server stays idle while a monitor owns the session, so it 
   } finally { await m.close() }
 })
 
-test('a tool call without a running monitor says so instead of hanging', async () => {
+test('a tool call without a running monitor says so instead of hanging', { skip }, async () => {
   const c = await mcp(crypto.randomUUID(), { ISSUECHAN_MONITOR_WAIT_MS: '300' })
   try { assert.match(await c.call('issue_subscriptions', {}), /issue-channel monitor for cc:.* isn't running/) } finally { await c.close() }
 })
 
-test('two monitors for the same id: one owns it, the other waits and takes over when the first is gone', async () => {
+test('two monitors for the same id: one owns it, the other waits and takes over when the first is gone', { skip }, async () => {
   const id = crypto.randomUUID()
   const fast = { ISSUECHAN_MONITOR_RETRY_MS: '200' }
   const a = monitor(id, { extra: fast }), b = monitor(id, { extra: fast })
   try {
     assert.ok(await a.up() || await b.up(), 'someone serves the socket')
     assert.ok(await until(() => /another live owner/.test(a.stderr() + b.stderr())), 'the other one reports the live owner')
-    const owner = (await request(a.sock, { op: 'status' })).pid
+    const owner = (await request(a.sock, { op: 'status' })).owner_pid // the process Claude Code started
     const [first, second] = owner === a.p.pid ? [a, b] : [b, a]
     assert.equal(owner, first.p.pid)
     await first.close()
     let took
     for (const end = Date.now() + 4000; Date.now() < end && !took; await sleep(100))
-      took = (await request(a.sock, { op: 'status' }).catch(() => ({}))).pid === second.p.pid
+      took = (await request(a.sock, { op: 'status' }).catch(() => ({}))).owner_pid === second.p.pid
     assert.ok(took, 'the waiting monitor takes over')
   } finally { await a.close(); await b.close() }
 })
 
-test('run.sh restarts a crashed monitor (Claude Code does not)', async () => {
+test('run.sh restarts a crashed issuechan-monitor (Claude Code does not)', { skip }, async () => {
   const id = crypto.randomUUID()
-  const m = monitor(id, { cmd: ['bash', here('./run.sh'), 'monitor'], extra: { ISSUECHAN_NODE: process.execPath } })
+  const m = monitor(id)
   try {
-    assert.ok(await m.up(), 'up through run.sh')
+    assert.ok(await m.up(), 'up')
     const { pid } = await request(m.sock, { op: 'status' })
     process.kill(pid, 'SIGKILL')
     let next
@@ -182,10 +191,20 @@ test('run.sh restarts a crashed monitor (Claude Code does not)', async () => {
       const s = await request(m.sock, { op: 'status' }).catch(() => null)
       if (s && s.pid !== pid) next = s.pid
     }
-    assert.ok(next, `a new monitor.mjs answers after the crash (stderr: ${m.stderr().slice(-300)})`)
-    assert.equal(m.p.exitCode, null, 'run.sh itself is still running')
-  } finally {
-    const s = await request(m.sock, { op: 'status' }).catch(() => null)
-    await m.close(); if (s) try { process.kill(s.pid, 'SIGTERM') } catch {}
-  }
+    assert.ok(next, `a new issuechan-monitor answers after the crash (stderr: ${m.stderr().slice(-300)})`)
+    assert.equal(m.p.exitCode, null, 'run.sh is still running')
+  } finally { await m.close() }
+})
+
+test('go test ./... (when Go is installed)', async t => {
+  const go = [process.env.GO, path.join(process.env.HOME ?? '', '.local/go/bin/go'), '/usr/local/go/bin/go', '/opt/homebrew/bin/go']
+    .find(g => g && fs.existsSync(g)) ?? (spawnSync('sh', ['-c', 'command -v go'], { encoding: 'utf8' }).stdout.trim() || null)
+  if (!go) return t.skip('no Go')
+  const r = spawnSync(go, ['test', './...'], { cwd: here('./go'), encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+})
+
+test('go/cmd/issuechan-mcp/spec.json is generated from mcp-spec.mjs and current', () => {
+  const r = spawnSync(process.execPath, [here('./gen-spec.mjs'), '--check'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
 })
