@@ -37,8 +37,9 @@ export class IssueBuffer {
     this.title = null
   }
 
-  allowedAuthor(login) {
-    return login != null && this.allowed.has(login.toLowerCase())
+  // By an allowlisted author, and not an agent reply: the marker, or posted by an app (Linear actor=app sets bot_actor).
+  accepted(ev) {
+    return ev.author != null && this.allowed.has(ev.author.toLowerCase()) && !isBotBody(ev.body) && !ev.bot_actor
   }
 
   // Transaction checkpoint: a failed durable-inbox acceptance must undo add(),
@@ -58,7 +59,7 @@ export class IssueBuffer {
     if (ev.event === 'issue_comment') {
       const key = `comment:${ev.comment_id}`
       if (ev.action === 'deleted') {
-        if (!this.allowedAuthor(ev.author) || isBotBody(ev.body) || ev.bot_actor) return null
+        if (!this.accepted(ev)) return null
         this.items.delete(key)
         // Tell the agent when a comment it has already seen disappears.
         if (this.delivered.has(key)) {
@@ -66,10 +67,7 @@ export class IssueBuffer {
         }
         return null
       }
-      if (ev.action !== 'created' && ev.action !== 'edited') return null
-      // Agent replies: the marker (GitHub), or posted by an app (Linear OAuth actor=app sets botActor).
-      if (isBotBody(ev.body) || ev.bot_actor) return null
-      if (!this.allowedAuthor(ev.author)) return null
+      if ((ev.action !== 'created' && ev.action !== 'edited') || !this.accepted(ev)) return null
       const body = ev.body ?? ''
       const seen = this.delivered.get(key)
       if (seen === body) { this.items.delete(key); return null } // edited back to what the agent saw
@@ -82,7 +80,7 @@ export class IssueBuffer {
       return trig ? { ...trig, author: ev.author, comment_id: ev.comment_id, seq: ev.seq, ...(ev.parent_id ? { parent_id: ev.parent_id } : {}) } : null
     }
     if (ev.event === 'issues' && (ev.action === 'edited' || ev.action === 'opened')) {
-      if (!this.allowedAuthor(ev.author) || isBotBody(ev.body) || ev.bot_actor) return null
+      if (!this.accepted(ev)) return null
       const body = ev.body ?? ''
       const seen = this.delivered.get('issue')
       if (seen === body) { this.items.delete('issue'); return null }
@@ -97,10 +95,8 @@ export class IssueBuffer {
     if (ev.event === 'issue_comment') {
       const key = `comment:${ev.comment_id}`
       if (ev.action === 'deleted') this.delivered.delete(key)
-      else if ((ev.action === 'created' || ev.action === 'edited') && this.allowedAuthor(ev.author) && !isBotBody(ev.body) && !ev.bot_actor) {
-        this.delivered.set(key, ev.body ?? '')
-      }
-    } else if (ev.event === 'issues' && (ev.action === 'edited' || ev.action === 'opened') && this.allowedAuthor(ev.author) && !isBotBody(ev.body) && !ev.bot_actor) {
+      else if ((ev.action === 'created' || ev.action === 'edited') && this.accepted(ev)) this.delivered.set(key, ev.body ?? '')
+    } else if (ev.event === 'issues' && (ev.action === 'edited' || ev.action === 'opened') && this.accepted(ev)) {
       this.delivered.set('issue', ev.body ?? '')
     }
     if (ev.title) this.title = ev.title

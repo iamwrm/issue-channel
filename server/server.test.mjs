@@ -2,7 +2,8 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import crypto from 'node:crypto'
-import { openDb, createApp, compileFilter } from './server.mjs'
+import { openDb, createApp } from './server.mjs'
+import { compileFilter } from './app.mjs'
 
 const SECRET = 's'.repeat(40)
 const KEY = 'k'.repeat(40)

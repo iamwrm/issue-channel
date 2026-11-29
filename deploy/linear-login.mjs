@@ -10,30 +10,20 @@ import http from 'node:http'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import os from 'node:os'
+import { DATA_DIR, csv, readEnvFile as readEnv, writeEnvFile as writeEnv } from '../core/config.mjs'
 
 const PORT = Number(process.env.PORT ?? 8795)
 const SECRET = process.env.LOGIN_SECRET
-const PUBLIC = process.env.PUBLIC_URL // https://<tunnel>
-const STATE = process.env.ISSUECHAN_STATE ?? path.join(os.homedir(), '.local/share/issue-channel')
+const PUBLIC = process.env.PUBLIC_URL
+const STATE = process.env.ISSUECHAN_STATE ?? DATA_DIR
 const OUT = process.env.ISSUECHAN_LINEAR_ENV_FILE ?? path.join(STATE, 'linear.env')
 const DONE_FILE = process.env.DONE_FILE // written after a successful login (the shell wrapper waits for it)
 const TOKEN_URL = process.env.LINEAR_OAUTH_TOKEN_URL ?? 'https://api.linear.app/oauth/token'
+const SCOPES = process.env.LINEAR_LOGIN_SCOPES ?? 'read,write,comments:create,admin'
 if (!SECRET || !PUBLIC) { console.error('LOGIN_SECRET and PUBLIC_URL required'); process.exit(2) }
 const base = `/${SECRET}`
 const redirectUri = `${PUBLIC}${base}/callback`
 const pending = new Map() // state -> { verifier, clientId, clientSecret, webhookSecret, actor, at }
-
-const readEnv = file => {
-  try {
-    return Object.fromEntries(fs.readFileSync(file, 'utf8').split('\n').map(l => l.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/)).filter(Boolean).map(m => [m[1], m[2]]))
-  } catch { return {} }
-}
-const writeEnv = (file, obj) => {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  fs.writeFileSync(file + '.tmp', Object.entries(obj).map(([k, v]) => `${k}=${v ?? ''}`).join('\n') + '\n', { mode: 0o600 })
-  fs.renameSync(file + '.tmp', file)
-}
 
 const page = (title, html) => `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>${title}</title>
 <body style="font:16px system-ui;max-width:40rem;margin:2rem auto;padding:0 1rem"><h2>${title}</h2>${html}</body>`
@@ -56,7 +46,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, page('issue-channel: Linear login', `
 <p>1. In Linear: <b>Settings → API → OAuth applications</b>, create (or open) an app and add this <b>callback URL</b>:<br><code>${esc(redirectUri)}</code></p>
 <p>2. Paste its client ID (the client secret is optional with PKCE; add it if the token exchange asks for it).</p>
-<p>Requested scopes: <code>${esc(process.env.LINEAR_LOGIN_SCOPES ?? 'read,write,comments:create,admin')}</code>. App-actor login always excludes admin.</p>
+<p>Requested scopes: <code>${esc(SCOPES)}</code>. App-actor login always excludes admin.</p>
 <form method=post action="${base}/start">
 <p><input name=client_id placeholder="client id" value="${esc(known)}" required style="width:100%;font:inherit"></p>
 <p><input name=client_secret placeholder="client secret (optional)" type=password style="width:100%;font:inherit"></p>
@@ -74,8 +64,7 @@ const server = http.createServer(async (req, res) => {
       pending.set(state, { verifier, clientId, clientSecret: f.get('client_secret')?.trim() || '', webhookSecret: f.get('webhook_secret')?.trim() || '', actor, at: Date.now() })
       const q = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', prompt: 'consent', state,
         // Linear refuses the admin scope for app users.
-        scope: (process.env.LINEAR_LOGIN_SCOPES ?? 'read,write,comments:create,admin').split(',')
-          .map(s => s.trim()).filter(s => s && (actor !== 'app' || s !== 'admin')).join(','),
+        scope: csv(SCOPES).filter(s => actor !== 'app' || s !== 'admin').join(','),
         code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' })
       if (actor === 'app') q.set('actor', 'app')
       res.writeHead(303, { location: `https://linear.app/oauth/authorize?${q}` })

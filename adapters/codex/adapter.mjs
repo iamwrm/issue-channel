@@ -4,24 +4,20 @@
 // after an app-server restart, agentAtStart can bind it earlier (see below).
 // Launch: see adapters/codex/README.md.
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { AppServer } from './appserver.mjs'
+import { csv } from '../../core/config.mjs'
+import { AppServer, DAEMON_SOCK } from './appserver.mjs'
 
 const ID_RE = /^[A-Za-z0-9-]+$/
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
-// The managed app-server daemon (`codex app-server daemon start|bootstrap`) that the Codex GUI and
-// ChatGPT's Remote SSH attach to. Codex hides CODEX_HOME from MCP servers, so only the default home works.
-export const DAEMON_SOCK = path.join(os.homedir(), '.codex/app-server-control/app-server-control.sock')
-
-// ISSUECHAN_CODEX_RETRY_MS: comma-separated waits between delivery attempts ("" = no retries;
+// Comma-separated waits in ms from the environment ("" = none), else the default.
+const waits = (name, fallback) => process.env[name] === undefined ? fallback : csv(process.env[name]).map(Number)
+// ISSUECHAN_CODEX_RETRY_MS: waits between delivery attempts ("" = no retries;
 // the core's poll loop then redelivers with its own backoff).
-const envRetry = process.env.ISSUECHAN_CODEX_RETRY_MS
-const RETRY_MS = envRetry === undefined ? [1000, 2000, 5000, 10000, 20000] : envRetry.split(',').filter(Boolean).map(Number)
-// Waits between startup binding attempts (ISSUECHAN_CODEX_BIND_MS, same format).
-const envBind = process.env.ISSUECHAN_CODEX_BIND_MS
-const BIND_MS = envBind === undefined ? [500, 1000, 2000] : envBind.split(',').filter(Boolean).map(Number)
+const RETRY_MS = waits('ISSUECHAN_CODEX_RETRY_MS', [1000, 2000, 5000, 10000, 20000])
+// ISSUECHAN_CODEX_BIND_MS: waits between startup binding attempts.
+const BIND_MS = waits('ISSUECHAN_CODEX_BIND_MS', [500, 1000, 2000])
 
 function alive(pid) {
   try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
@@ -69,7 +65,7 @@ export function createCodexAdapter({ sock = process.env.ISSUECHAN_CODEX_SOCK || 
     // After an app-server restart the agent's subscriptions should resume before its next tool call.
     // Codex spawns a thread's MCP process while loading that thread, so the thread is already in
     // thread/loaded/list. Bind only when that is unambiguous: exactly one loaded thread in this cwd
-    // that no live issuechan process has claimed. Otherwise wait for the first tool call, as before.
+    // that no live issuechan process has claimed. Otherwise wait for the first tool call.
     async agentAtStart({ stateDir }) {
       if (!server || !hasSavedSubs(stateDir)) return null
       const c = claims(stateDir)

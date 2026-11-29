@@ -2,14 +2,13 @@
 // ChatGPT's embedded client speaks JSONL; the managed daemon uses WebSocket frames.
 // Forward messages unchanged, including approvals. This is a transport, not a UI.
 import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import readline from 'node:readline'
 import WebSocket from 'ws'
+import { DAEMON_SOCK } from './appserver.mjs'
 
 let socket
 try {
-  socket = fs.realpathSync(process.env.ISSUECHAN_CODEX_SOCK ?? path.join(os.homedir(), '.codex/app-server-control/app-server-control.sock'))
+  socket = fs.realpathSync(process.env.ISSUECHAN_CODEX_SOCK ?? DAEMON_SOCK)
 } catch {
   console.error('issuechan: daemon socket unavailable; start the managed daemon before launching ChatGPT.')
   process.exit(1)
