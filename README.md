@@ -53,10 +53,25 @@ deploy/issue-channel.sh webhook-add <owner/repo>    # GitHub webhook: issues + i
 - `deploy` creates `~/.local/share/issue-channel/.env` (mode 0600, never commit it) on the first run with `WEBHOOK_SECRET` and `API_KEY`, uploads them as Worker secrets, deploys to the custom domain, and writes `ISSUECHAN_URL=https://<hostname>` into the same `.env`, where the channel and `spawn/fleet.sh` read it with `API_KEY`. Run `deploy` without a hostname to redeploy after a code or secret change.
 - A redeploy restarts the Durable Object: open long polls end, and the channels poll again within seconds. Nothing is lost.
 - `webhook-add` on a repo that already has a webhook for this URL updates it to the current secret instead of adding a second one.
-- On another machine, copy `.env` there (or set `ISSUECHAN_URL` and `ISSUECHAN_API_KEY`). All machines share the one server, so `/bot <name>` reaches a session wherever it runs.
 - `deploy/issue-channel.sh logs` streams the Worker's log (`wrangler tail`). Only comments by the repo owner are delivered unless you set `ISSUECHAN_ALLOWED_AUTHORS` (below).
 - Cost: a long poll keeps the Durable Object active, which is billed by duration (about 11k GB-s a day for one always-polling instance, whatever the number of clients). That fits the free plan's daily Durable Object allowance and the Workers Paid plan's included monthly amount.
 - Local server without Cloudflare: `WEBHOOK_SECRET=… API_KEY=… node server/server.mjs` (port 8787, DB in `~/.local/share/issue-channel/events.db`). It runs the same core; it needs your own way to receive webhooks.
+
+### Connect another machine
+
+Keep the full `.env` on the deploy machine: `deploy` uploads its secrets to the Worker. Do not copy it to a client-only machine. It contains `WEBHOOK_SECRET` and, if configured, `LINEAR_WEBHOOK_SECRET`, neither of which the client needs.
+
+Transfer only `ISSUECHAN_URL` and `API_KEY` over SSH. Save them in `~/.local/share/issue-channel/.env` for the account running the client, with mode `0600`. Alternatively, set `ISSUECHAN_URL` and `ISSUECHAN_API_KEY` in the client process environment.
+
+```sh
+# On the deploy machine: send only the two client lines (this overwrites the client's .env)
+grep -E '^(ISSUECHAN_URL|API_KEY)=' ~/.local/share/issue-channel/.env \
+  | ssh <host> 'mkdir -p -m 700 ~/.local/share/issue-channel && umask 077 && cat > ~/.local/share/issue-channel/.env'
+# On the client: check the key with an authenticated request, without printing it
+(set -a; . ~/.local/share/issue-channel/.env; curl -fsS -H "authorization: Bearer $API_KEY" "$ISSUECHAN_URL/api/cursor")
+```
+
+`/healthz` checks reachability, not authentication. The client also needs the credentials its agents reply with: a `gh` login for GitHub issues, and, if agents reply on Linear, `~/.local/share/issue-channel/linear.env` (mode `0600`; see [Linear issues](#linear-issues)). All clients share the same Worker, so `/bot <name>` reaches the session wherever it runs.
 
 ### Linear issues
 
