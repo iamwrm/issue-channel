@@ -17,6 +17,8 @@ Open work, with stable ids that issues link to ([D14](docs/DECISIONS.md#d14-the-
 | B11 | [Prebuilt binaries for the Claude Code plugin](#b11-prebuilt-binaries-for-the-claude-code-plugin) | Open (after B10) |
 | B12 | [`fleet.sh: usage and missing snapshot` fails](#b12-fleetsh-usage-and-missing-snapshot-fails) | Open |
 | B13 | [Flaky `launch.sh` wrapper-detection test](#b13-flaky-launchsh-wrapper-detection-test) | Open |
+| B14 | [WAF rate-limiting rule for the Worker](#b14-waf-rate-limiting-rule-for-the-worker) | Open: needs a Cloudflare API token |
+| B15 | [More flood hardening for the Worker](#b15-more-flood-hardening-for-the-worker) | Proposed, not chosen |
 
 ## B1. Subscriptions lost after `/resume` inside the TUI
 
@@ -121,3 +123,15 @@ After B10, the plugin builds its binaries with Go on first use, so a machine wit
 ## B13. Flaky `launch.sh` wrapper-detection test
 
 `launch.sh: a wrapper that runs claude as a child is repeated as typed` times out finding the fake agent's process under load: it passed 1 run in 3 on `main` on 2026-11-29. The retry loop in `detect()` (25 × 200 ms) is probably too short when the machine is busy.
+
+## B14. WAF rate-limiting rule for the Worker
+
+`deploy/issue-channel.sh ratelimit` ([#34](https://github.com/iamwrm/issue-channel/pull/34)) adds a per-IP rule for `/api/*` and `/webhook/*` (100 requests per 10 s, then a 10 s block) that blocks before the Worker is billed. It hasn't been run yet: the `wrangler login` OAuth token has only `zone (read)`, so it needs a `CLOUDFLARE_API_TOKEN` with **Zone > Zone WAF > Edit** and **Zone > Zone > Read** for `ren15.com`. The expression (path `wildcard` only, to stay within the free plan's limits) hasn't been checked against Cloudflare: run it once, then confirm a burst gets 429.
+
+## B15. More flood hardening for the Worker
+
+Proposed on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85) together with the gate ([D20](docs/DECISIONS.md#d20-the-worker-gates-requests-before-the-durable-object)) and B14, but not chosen yet:
+- **Webhooks only from GitHub's and Linear's IPs:** a WAF custom rule using GitHub's `hooks` ranges (`api.github.com/meta`) and Linear's sender IPs, refreshed by `deploy`. Blocked requests aren't billed.
+- **`/api/*` behind Cloudflare Access** (a service token or mTLS) in addition to the bearer key.
+- **Billing:** a usage notification. On the free plan the failure mode is an outage after 100k requests a day; on Workers Paid it's a bill.
+- **Catch-up after an outage:** GitHub doesn't retry a failed delivery, so a `/bot` posted while the Worker was down is lost. On reconnect, the engine could list subscribed issues' comments since the cursor through the GitHub API. (Not checked whether it already does.)

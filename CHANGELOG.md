@@ -4,6 +4,8 @@ Notable changes to issue-channel, newest first. Decisions behind them are in [`d
 
 ## 2026-11-29: flood protection for the Worker
 
+[#34](https://github.com/iamwrm/issue-channel/pull/34) · [D20](docs/DECISIONS.md#d20-the-worker-gates-requests-before-the-durable-object)
+
 - **Gate in the Worker:** `server/gate.mjs` runs before the Durable Object. It answers `/healthz` itself and refuses unknown routes, webhooks over 1 MB or with a bad signature, and API calls without the key, so junk never queues up in the one Durable Object.
 - **WAF rate limit:** `deploy/issue-channel.sh ratelimit` adds a per-IP rate-limiting rule for `/api/*` and `/webhook/*` (100 requests per 10 s by default) that blocks at the edge, before the Worker is billed. It needs a `CLOUDFLARE_API_TOKEN` with Zone WAF Edit.
 - **Upgrade:** `deploy/issue-channel.sh deploy`, then optionally `CLOUDFLARE_API_TOKEN=… deploy/issue-channel.sh ratelimit`.
