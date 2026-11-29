@@ -35,6 +35,11 @@ What the spike on 2026-11-29 (Claude Code 2.1.332) showed about plugin monitors:
 - **Idle is fine:** a running monitor listens only to the issues the session has subscribed to. With none, it makes no requests, and a `/bot` on an issue nobody subscribed to reaches no one. To have no monitor at all, run `claude plugin disable issue-channel@issue-channel` (`--scope project` for one repo).
 - **Memory:** the node monitor and MCP server use about 165 MB RSS per session, even when idle. [B10](../../BACKLOG.md#b10-go-monitor-and-mcp-server-for-claude-code) brings that to about 25 MB.
 
+### Why the MCP server stays, and what a monitor event can interrupt
+
+- **A monitor is one-way.** Claude Code reads its stdout and nothing else, so the session can't call it. Everything the agent does back is still an MCP tool call: `issue_read` (needed because events are cut at 500 characters), `issue_reply`, `issue_subscribe` and `issue_unsubscribe`, `issue_subscriptions`, `issue_done`, `issue_rebind`. The server's instructions are also what tell the agent that monitor events are the user's input. A CLI run through Bash could replace it (the session id is in Bash's environment too), at the price of shell-quoted Markdown bodies, per-command Bash permissions, and a tool surface that differs from the other adapters'.
+- **Mid-turn delivery, measured on 2026-11-29 ([mainbot#85](https://github.com/iamwrm/mainbot/issues/85)):** a `/bot` posted during a 120 s tool call reached the session about 3 s later, while the call was running. The agent read it with `issue_read` and could start on it in parallel. The running call was **not** paused or cancelled: all 12 of its 10 s ticks were on time. A request that should stop work in progress has to be acted on by the agent itself.
+
 ## Which session the channel thinks it is
 The channel (and, in monitor mode, the monitor and the MCP server) identifies its session by `CLAUDE_CODE_SESSION_ID`, which Claude Code puts in the environment of the processes it spawns **when it spawns them**. That id:
 - tags every reply (`🤖 <name> · cc:<id8>`);
