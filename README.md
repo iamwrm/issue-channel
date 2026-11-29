@@ -57,6 +57,19 @@ deploy/issue-channel.sh webhook-add <owner/repo>    # GitHub webhook: issues + i
 - Cost: a long poll keeps the Durable Object active, which is billed by duration (about 11k GB-s a day for one always-polling instance, whatever the number of clients). That fits the free plan's daily Durable Object allowance and the Workers Paid plan's included monthly amount.
 - Local server without Cloudflare: `WEBHOOK_SECRET=… API_KEY=… node server/server.mjs` (port 8787, DB in `~/.local/share/issue-channel/events.db`). It runs the same core; it needs your own way to receive webhooks.
 
+### Flood protection
+
+Every request used to reach the single Durable Object, so a flood of junk (unsigned 5 MB webhooks, wrong API keys, random paths) could saturate the one object that holds the event log and the long polls. Two layers stop that:
+
+- **The Worker gates every request** (`server/gate.mjs`) before the Durable Object. It answers `/healthz` itself and returns 404 for any other route. It refuses webhooks over 1 MB, and webhooks without a valid GitHub or Linear signature, and `/api/*` calls without the key. Only a signed webhook or an authenticated API call reaches the hub. Worker isolates scale out across Cloudflare's edge, so a flood costs requests rather than availability.
+- **A WAF rate-limiting rule** blocks a client that sends more than `ISSUECHAN_RATELIMIT` (default 100) requests to `/api/*` or `/webhook/*` within 10 s, for 10 s, at the edge, before the Worker runs. Blocked requests aren't billed as Worker or Durable Object requests. A blocked client gets 429 and retries with backoff. `wrangler login` can't edit WAF rules, so create an API token with **Zone > Zone WAF > Edit** and **Zone > Zone > Read** for your zone, then run:
+
+  ```sh
+  CLOUDFLARE_API_TOKEN=… deploy/issue-channel.sh ratelimit   # adds or updates its own rule, keeps the zone's others
+  ```
+
+  On the free plan this is the zone's one rate-limiting rule. It matches on the path only, so it also covers these paths on other hosts of the zone.
+
 ### Connect another machine
 
 Keep the full `.env` on the deploy machine: `deploy` uploads its secrets to the Worker. Do not copy it to a client-only machine. It contains `WEBHOOK_SECRET` and, if configured, `LINEAR_WEBHOOK_SECRET`, neither of which the client needs.
