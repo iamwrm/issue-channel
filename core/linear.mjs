@@ -3,26 +3,13 @@
 //   LINEAR_ACCESS_TOKEN + LINEAR_REFRESH_TOKEN + LINEAR_CLIENT_ID [+ LINEAR_CLIENT_SECRET]  (OAuth; refreshed here)
 //   or LINEAR_API_KEY                                                                       (personal API key)
 //   LINEAR_ALLOWED_AUTHORS  comma-separated emails whose /bot comments count (or ISSUECHAN_LINEAR_ALLOWED)
-import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { DATA_DIR, readEnvFile, writeEnvFile } from './config.mjs'
 
 const API_URL = () => process.env.LINEAR_API_URL ?? 'https://api.linear.app/graphql'
 const TOKEN_URL = () => process.env.LINEAR_OAUTH_TOKEN_URL ?? 'https://api.linear.app/oauth/token'
-export const envFile = () => process.env.ISSUECHAN_LINEAR_ENV_FILE ?? path.join(os.homedir(), '.local/share/issue-channel/linear.env')
-
-export function readCreds(file = envFile()) {
-  try {
-    return Object.fromEntries(fs.readFileSync(file, 'utf8').split('\n')
-      .map(l => l.match(/^\s*([A-Z_][A-Z0-9_]*)=(.*)$/)).filter(Boolean).map(m => [m[1], m[2].trim()]))
-  } catch { return {} }
-}
-
-function writeCreds(creds, file = envFile()) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  fs.writeFileSync(file + '.tmp', Object.entries(creds).map(([k, v]) => `${k}=${v ?? ''}`).join('\n') + '\n', { mode: 0o600 })
-  fs.renameSync(file + '.tmp', file)
-}
+export const envFile = () => process.env.ISSUECHAN_LINEAR_ENV_FILE ?? path.join(DATA_DIR, 'linear.env')
+const readCreds = () => readEnvFile(envFile())
 
 // Refresh an OAuth access token shortly before it expires (they last 24 h). Linear may rotate the refresh token.
 async function refresh(creds) {
@@ -33,7 +20,7 @@ async function refresh(creds) {
   if (!r.ok || !tok.access_token) throw new Error(`Linear token refresh failed: HTTP ${r.status} ${tok.error_description ?? tok.error ?? ''}`)
   const next = { ...readCreds(), LINEAR_ACCESS_TOKEN: tok.access_token, LINEAR_REFRESH_TOKEN: tok.refresh_token ?? creds.LINEAR_REFRESH_TOKEN,
     LINEAR_TOKEN_EXPIRES_AT: tok.expires_in ? new Date(Date.now() + tok.expires_in * 1000).toISOString() : '' }
-  writeCreds(next)
+  writeEnvFile(envFile(), next)
   return next
 }
 
@@ -121,9 +108,4 @@ export async function myReactions(commentId, emoji) {
 export async function resolveThread(rootId) {
   const d = await gql('mutation($id: String!) { commentResolve(id: $id) { success } }', { id: rootId })
   return !!d.commentResolve?.success
-}
-
-export function allowedAuthors() {
-  const v = process.env.ISSUECHAN_LINEAR_ALLOWED ?? readCreds().LINEAR_ALLOWED_AUTHORS ?? ''
-  return v.split(',').map(s => s.trim()).filter(Boolean)
 }

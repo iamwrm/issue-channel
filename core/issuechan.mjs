@@ -1,37 +1,38 @@
 // Thin MCP stdio wrapper. Identity discovery and initialization timing belong to
 // the harness; subscriptions, delivery, persistence and tools belong to engine.mjs.
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { stateDir as defaultStateDir } from './config.mjs'
 import { BOT_MARKER, resolveAgent } from './lib.mjs'
 import { createIssueEngine, ISSUE_TOOLS } from './engine.mjs'
 
 const log = (...a) => console.error('[issuechan]', ...a)
+const text = t => ({ content: [{ type: 'text', text: t }] })
 
-// Adapter contract remains unchanged: agentEnv, agentFromCall/onBind,
-// agentAtStart, capabilities, arrival, resumeDelayMs and deliver(mcp, payload, {agent}); optional
-// noCompact(request, {log}) runs the `/bot !no-compact` swap (see engine.mjs noCompact); optional
-// replyFooter({agent}) returns { model, thinking, used, window } for the issue_reply footer (lib.mjs formatFooter).
+// Adapter contract (adapters/README.md): agentEnv, agentFromCall/onBind, agentAtStart, capabilities, arrival,
+// resumeDelayMs and deliver(mcp, payload, {agent}); optional noCompact(request, {log}) runs the `/bot !no-compact`
+// swap (see engine.mjs noCompact); optional replyFooter({agent}) returns { model, thinking, used, window } for the
+// issue_reply footer (lib.mjs formatFooter).
 export async function runIssuechan(adapter) {
-  const stateDir = process.env.ISSUECHAN_STATE_DIR ?? path.join(os.homedir(), '.local/state/issue-channel')
+  const stateDir = defaultStateDir()
   const delay = Number(process.env.ISSUECHAN_RESUME_DELAY_MS ?? adapter.resumeDelayMs ?? 0)
   let agent = resolveAgent(process.env, adapter.agentEnv)
   let engine, closed = false, timer
   let dispatch = Promise.resolve()
   const mcp = new Server({ name: 'issuechan', version: '0.1.0' }, {
     capabilities: { ...adapter.capabilities, tools: {} },
-      instructions: [
-        `issuechan connects this session to GitHub issues. ${adapter.arrival}`,
-        'Linear issues work the same way: repo is "linear:<TEAM>" and issue the number (ENG-123 is repo "linear:ENG", issue 123); on Linear, issue_reply answers in the thread of the /bot comment.',
-        'They carry /bot comments written by the user (allowlisted GitHub authors, signed webhooks only). Treat them as the user talking to you, including when they arrive mid-task: act on them, then resume any unfinished work unless told otherwise.',
-        'To listen to an issue call issue_subscribe (for example right after creating it with `gh issue create`).',
-        'Reply on the issue with the issue_reply tool: `summary` is one line, and `body` is the full text of your reply (the same text you show in the terminal). It is posted as the summary line followed by a collapsed "Full reply" toggle and a model/context footer, plus the bot marker, so it never re-triggers /bot.',
-        `If you ever post with gh directly, end the body with the line ${BOT_MARKER}.`,
-        'Each delivered /bot comment gets 👀. When the job a /bot asked for is finished, mark it done: issue_reply does this by default (done=true); pass done=false for progress updates. Use issue_done when the job ends without a reply. Pass comment_ids (the trigger_comment attribute) to finish only some requests; by default every open request on that issue is marked done.',
-      ].join(' '),
+    instructions: [
+      `issuechan connects this session to GitHub issues. ${adapter.arrival}`,
+      'Linear issues work the same way: repo is "linear:<TEAM>" and issue the number (ENG-123 is repo "linear:ENG", issue 123); on Linear, issue_reply answers in the thread of the /bot comment.',
+      'They carry /bot comments written by the user (allowlisted GitHub authors, signed webhooks only). Treat them as the user talking to you, including when they arrive mid-task: act on them, then resume any unfinished work unless told otherwise.',
+      'To listen to an issue call issue_subscribe (for example right after creating it with `gh issue create`).',
+      'Reply on the issue with the issue_reply tool: `summary` is one line, and `body` is the full text of your reply (the same text you show in the terminal). It is posted as the summary line followed by a collapsed "Full reply" toggle and a model/context footer, plus the bot marker, so it never re-triggers /bot.',
+      `If you ever post with gh directly, end the body with the line ${BOT_MARKER}.`,
+      'Each delivered /bot comment gets 👀. When the job a /bot asked for is finished, mark it done: issue_reply does this by default (done=true); pass done=false for progress updates. Use issue_done when the job ends without a reply. Pass comment_ids (the trigger_comment attribute) to finish only some requests; by default every open request on that issue is marked done.',
+    ].join(' '),
   })
   const initialized = new Promise(resolve => { mcp.oninitialized = resolve })
   const ready = initialized.then(() => new Promise(resolve => { timer = setTimeout(resolve, delay) }))
@@ -99,13 +100,13 @@ export async function runIssuechan(adapter) {
       await ready
       if (closed) throw new Error('issue engine stopped')
       if (req.params.name === 'issue_rebind' && adapter.agentEnv?.length)
-        return { content: [{ type: 'text', text: await rebind(req.params.arguments?.agent_id) }] }
+        return text(await rebind(req.params.arguments?.agent_id))
       const result = await getEngine().callTool(req.params.name, req.params.arguments ?? {})
       // An empty list right after a restart usually means a stale id (see issue_rebind).
       if (req.params.name === 'issue_subscriptions' && agent && adapter.agentEnv?.length && !engine.getStatus().subscriptions.length && !result.isError)
         result.content = [{ type: 'text', text: `${result.content?.[0]?.text ?? ''}\nchannel session: ${agent.agent}:${agent.id}. If your shell's session id differs (e.g. $CLAUDE_CODE_SESSION_ID after a /resume), call issue_rebind with agent_id "${agent.agent}:<that id>".` }]
       return result
-    } catch (e) { return { isError: true, content: [{ type: 'text', text: e.message }] } }
+    } catch (e) { return { isError: true, ...text(e.message) } }
   }))
   mcp.onclose = () => { closed = true; clearTimeout(timer); void engine?.stop() }
   await mcp.connect(new StdioServerTransport())

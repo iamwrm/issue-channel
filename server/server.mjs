@@ -9,8 +9,6 @@ import { Readable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
 import { createHandler } from './app.mjs'
 
-export { extract, extractLinear, compileFilter, verifySignature, verifyLinearSignature } from './app.mjs'
-
 // node:sqlite behind the `db` interface that app.mjs expects.
 export function openDb(dbPath) {
   if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true })

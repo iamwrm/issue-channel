@@ -1,18 +1,12 @@
 // Transport-neutral issue-channel runtime. Delivery means durable inbox acceptance,
 // not model consumption. This module has no MCP transport or harness dependencies.
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { DATA_DIR, csv, readEnvFile, stateDir as defaultStateDir } from './config.mjs'
 import { IssueBuffer, formatDelivery, formatFooter, formatReply, isForSession, isGitHub, isLinear, issueLabel, replyTag, resolveAgent } from './lib.mjs'
 import { ghApi as rawGhApi, ghComment as rawGhComment, myLogin as rawMyLogin } from './github.mjs'
 import * as rawLinear from './linear.mjs'
 
-function readEnvFile(file) {
-  try {
-    return Object.fromEntries(fs.readFileSync(file, 'utf8').split('\n')
-      .map(l => l.match(/^\s*([A-Z_][A-Z0-9_]*)=(.*)$/)).filter(Boolean).map(m => [m[1], m[2].trim()]))
-  } catch { return {} }
-}
 const validRef = (repo, issue) => typeof repo === 'string' && (isGitHub(repo) || isLinear(repo)) &&
   repo.split('/').every(part => part !== '.' && part !== '..') && Number.isSafeInteger(issue) && issue > 0
 const REF_ERROR = 'repo must be owner/name (GitHub) or linear:<TEAM> (Linear, e.g. ENG-123 = linear:ENG + issue 123), and issue a positive integer'
@@ -20,6 +14,7 @@ const validSession = name => typeof name === 'string' && /^[A-Za-z0-9_.-]+$/.tes
 const validMode = mode => mode === 'bot' || mode === 'updates'
 const text = t => ({ content: [{ type: 'text', text: t }] })
 const stoppedError = () => new Error('issue engine stopped')
+const keyOf = (repo, issue) => `${repo}#${issue}`
 
 // Races even transports/callbacks that ignore AbortSignal. Always observes late rejection.
 function abortable(promise, signal) {
@@ -49,12 +44,12 @@ export function createIssueEngine(options = {}) {
   let session = options.session ?? env.ISSUECHAN_SESSION ?? 'default'
   if (!validSession(session)) throw new Error('session must match [A-Za-z0-9_.-]+')
   const explicitSession = options.session !== undefined || !!env.ISSUECHAN_SESSION
-  const stateDir = options.stateDir ?? env.ISSUECHAN_STATE_DIR ?? path.join(os.homedir(), '.local/state/issue-channel')
-  const ENV_FILE = env.ISSUECHAN_ENV_FILE ?? path.join(os.homedir(), '.local/share/issue-channel/.env')
+  const stateDir = options.stateDir ?? defaultStateDir(env)
+  const ENV_FILE = env.ISSUECHAN_ENV_FILE ?? path.join(DATA_DIR, '.env')
   const envFile = readEnvFile(ENV_FILE)
   const BASE_URL = (env.ISSUECHAN_URL ?? envFile.ISSUECHAN_URL ?? 'http://127.0.0.1:8787').replace(/\/$/, '')
   const API_KEY = env.ISSUECHAN_API_KEY ?? envFile.API_KEY
-  const ALLOWED = (env.ISSUECHAN_ALLOWED_AUTHORS ?? '').split(',').map(s => s.trim()).filter(Boolean)
+  const ALLOWED = csv(env.ISSUECHAN_ALLOWED_AUTHORS)
   const REACTION = env.ISSUECHAN_REACTION ?? 'eyes'
   const DONE_REACTION = env.ISSUECHAN_DONE_REACTION ?? 'rocket'
   const LINEAR_REACTION = env.ISSUECHAN_LINEAR_REACTION ?? 'eyes'
@@ -71,7 +66,7 @@ export function createIssueEngine(options = {}) {
   const heldDuringReset = new Map() // subscription -> last /bot held back while a no-compact swap runs
   let stopped = false, renamed = false, resetting = false, error, stateError, operationError
   let startPromise, stopPromise, queue = Promise.resolve()
-  // Anonymous MCP runtimes use the historical session-named filename.
+  // Without an agent identity (an MCP harness not bound yet) the file is named after the session.
   let file = path.join(stateDir, `${agent ? `${agent.agent}-${agent.id}` : session}.json`)
   const log = (...args) => { if (!stopped) options.log?.(...args) }
   const check = () => { if (stopped) throw stoppedError(); if (stateError) throw stateError }
@@ -81,11 +76,14 @@ export function createIssueEngine(options = {}) {
   const myLogin = () => { check(); return wait(rawMyLogin()) }
   const linear = Object.fromEntries(Object.entries(rawLinear).map(([k, v]) => [k, typeof v === 'function' ? (...a) => { check(); return wait(v(...a)) } : v]))
   const normId = (repo, id) => isLinear(repo) ? String(id) : Number(id)
+  // The Linear thread an event belongs to: its parent, or the root recorded when it was delivered, or itself.
+  const threadRoot = (s, ev) => ev.parent_id ?? s.roots.get(String(ev.comment_id)) ?? ev.comment_id
 
   function getStatus() {
-    return { session, subscriptions: [...subs.values()].map(s => ({ repo: s.repo, issue: s.issue, mode: s.mode,
-      connected: s.connected, cursor: s.cursor, openRequests: [...s.open] })).concat([...restoring.values()].filter(s => !subs.has(`${s.repo}#${s.issue}`)).map(s => ({ ...s, openRequests: [...s.openRequests] }))),
-    ...(error ? { error } : {}) }
+    const live = [...subs.values()].map(s => ({ repo: s.repo, issue: s.issue, mode: s.mode,
+      connected: s.connected, cursor: s.cursor, openRequests: [...s.open] }))
+    const pending = [...restoring.values()].filter(s => !subs.has(keyOf(s.repo, s.issue))).map(s => ({ ...s, openRequests: [...s.openRequests] }))
+    return { session, subscriptions: [...live, ...pending], ...(error ? { error } : {}) }
   }
   function notify() {
     if (stopped) return
@@ -107,7 +105,7 @@ export function createIssueEngine(options = {}) {
       if (!state || typeof state !== 'object' || Array.isArray(state) || !state.subs || typeof state.subs !== 'object' || Array.isArray(state.subs) ||
           (state.session !== undefined && !validSession(state.session))) throw new Error('invalid state structure')
       for (const [key, s] of Object.entries(state.subs)) {
-        if (!s || !validRef(s.repo, s.issue) || key !== `${s.repo}#${s.issue}` ||
+        if (!s || !validRef(s.repo, s.issue) || key !== keyOf(s.repo, s.issue) ||
             !Number.isSafeInteger(s.flushed) || s.flushed < 0 || (s.mode !== undefined && !validMode(s.mode)) ||
             (s.open !== undefined && (!Array.isArray(s.open) || s.open.some(id => isLinear(s.repo) ? typeof id !== 'string' : !Number.isSafeInteger(id) || id <= 0))) ||
             (s.resetBy !== undefined && typeof s.resetBy !== 'string') ||
@@ -174,7 +172,7 @@ export function createIssueEngine(options = {}) {
     notify()
   }
   async function subscribe(repo, issue, mode) {
-    const key = `${repo}#${issue}`
+    const key = keyOf(repo, issue)
     const current = subs.get(key)
     if (current) {
       if (mode !== undefined && mode !== current.mode) { current.mode = mode; saveState(); notify() }
@@ -184,7 +182,7 @@ export function createIssueEngine(options = {}) {
     let allowed = ALLOWED.length ? ALLOWED : [repo.split('/')[0]]
     if (isLinear(repo)) {
       const linearFile = env.ISSUECHAN_LINEAR_ENV_FILE ?? rawLinear.envFile()
-      allowed = (env.ISSUECHAN_LINEAR_ALLOWED ?? readEnvFile(linearFile).LINEAR_ALLOWED_AUTHORS ?? '').split(',').map(s => s.trim()).filter(Boolean)
+      allowed = csv(env.ISSUECHAN_LINEAR_ALLOWED ?? readEnvFile(linearFile).LINEAR_ALLOWED_AUTHORS)
       if (!allowed.length) throw new Error(`no Linear allowlist: set LINEAR_ALLOWED_AUTHORS (emails) in ${linearFile} or ISSUECHAN_LINEAR_ALLOWED`)
     }
     const saved = loadState().subs[key]
@@ -226,7 +224,7 @@ export function createIssueEngine(options = {}) {
       since = next
     }
   }
-  const active = s => !stopped && !stateError && !s.controller.signal.aborted && subs.get(`${s.repo}#${s.issue}`) === s
+  const active = s => !stopped && !stateError && !s.controller.signal.aborted && subs.get(keyOf(s.repo, s.issue)) === s
   async function pollLoop(s) {
     let backoff = 1000, lastHeartbeat = Date.now()
     const signal = AbortSignal.any([controller.signal, s.controller.signal])
@@ -279,6 +277,12 @@ export function createIssueEngine(options = {}) {
       }
     }
   }
+  // Consume the buffer up to `ev` without delivering it to this session.
+  function skip(s, ev) {
+    s.buffer.drain()
+    s.flushed = ev.seq
+    saveState()
+  }
   async function maybeDeliver(s, trig, ev) {
     if (!active(s)) return
     // A no-compact swap is under way: leave everything after the command unflushed, so the successor, which
@@ -286,34 +290,29 @@ export function createIssueEngine(options = {}) {
     if (resetting) { if (trig) heldDuringReset.set(s, { trig, ev }); return }
     if (trig?.command === 'no-compact') {
       // A command is never untargeted by accident: an unknown name means no session, not every session.
-      if (trig.target && trig.target !== session) { s.buffer.drain(); s.flushed = ev.seq; saveState(); return }
+      if (trig.target && trig.target !== session) return skip(s, ev)
       if (s.resetBy !== String(trig.comment_id) && await noCompact(s, trig, ev)) return
       // This command already reset the session (this is its successor, resuming from the handed-over cursor), or
       // the reset could not run: from here on it is an ordinary /bot, and without text there is nothing to say.
       s.resetBy = undefined
-      if (!trig.text) { s.buffer.drain(); s.flushed = ev.seq; saveState(); return }
+      if (!trig.text) return skip(s, ev)
     }
     let sessions = []
     if (trig?.target && trig.target !== session) {
       const r = await api('GET', `/api/subscriptions?repo=${encodeURIComponent(s.repo)}&issue=${s.issue}`)
       sessions = r.subscriptions.map(x => x.session)
     }
-    if (trig && !isForSession(trig, session, sessions)) {
-      s.buffer.drain()
-      s.flushed = ev.seq
-      saveState()
-      return
-    }
+    if (trig && !isForSession(trig, session, sessions)) return skip(s, ev)
     const items = s.buffer.peek()
     const meta = { repo: s.repo, issue: String(s.issue), session, seq: String(ev.seq), mode: s.mode, is_request: String(!!trig),
       ...(trig ? { trigger_comment: String(trig.comment_id) } : {}),
-      ...(!trig && isLinear(s.repo) && ev.event === 'issue_comment' ? { reply_to: String(ev.parent_id ?? s.roots.get(String(ev.comment_id)) ?? ev.comment_id) } : {}) }
+      ...(!trig && isLinear(s.repo) && ev.event === 'issue_comment' ? { reply_to: String(threadRoot(s, ev)) } : {}) }
     await wait(deliver({ content: formatDelivery({ repo: s.repo, issue: s.issue, title: s.buffer.title, trigger: trig, items }), meta }))
     if (!active(s)) return
     s.buffer.drain()
     s.flushed = ev.seq
     if (trig) s.open.add(trig.comment_id)
-    if (isLinear(s.repo) && ev.event === 'issue_comment') s.roots.set(String(ev.comment_id), ev.parent_id ?? s.roots.get(String(ev.comment_id)) ?? ev.comment_id)
+    if (isLinear(s.repo) && ev.event === 'issue_comment') s.roots.set(String(ev.comment_id), threadRoot(s, ev))
     saveState()
     notify()
     log(`delivered ${items.length} item(s) for ${s.repo}#${s.issue} at seq ${ev.seq}`)
@@ -327,7 +326,7 @@ export function createIssueEngine(options = {}) {
   // text after it (if any) as a normal /bot, so the model gets it as a channel message, not typed or pasted text.
   // Returns false when the swap can't start (then it is delivered here, normally).
   async function noCompact(s, trig, ev) {
-    const linearRoot = isLinear(s.repo) ? String(ev.parent_id ?? s.roots.get(String(ev.comment_id)) ?? ev.comment_id) : undefined
+    const linearRoot = isLinear(s.repo) ? String(threadRoot(s, ev)) : undefined
     s.resetBy = String(trig.comment_id)
     saveState()
     try {
@@ -395,7 +394,7 @@ export function createIssueEngine(options = {}) {
         }
         if (name === 'issue_done') return text(await markDone(a.repo, a.issue, a.comment_ids))
         if (name === 'issue_unsubscribe') {
-          const key = `${a.repo}#${a.issue}`, s = subs.get(key)
+          const key = keyOf(a.repo, a.issue), s = subs.get(key)
           if (!s && !restoring.has(key)) return text(`not subscribed to ${key}`)
           cancelledRestores.add(key)
           restoring.delete(key)
@@ -431,10 +430,12 @@ export function createIssueEngine(options = {}) {
   }
   async function autoResume(saved) {
     for (const { repo, issue, mode } of saved) {
+      const key = keyOf(repo, issue)
+      const done = () => cancelledRestores.has(key) || subs.has(key)
       for (let delay = 2000; !stopped; delay = Math.min(delay * 2, 60000)) {
-        if (cancelledRestores.has(`${repo}#${issue}`) || subs.has(`${repo}#${issue}`)) break
+        if (done()) break
         try {
-          await serialize(() => cancelledRestores.has(`${repo}#${issue}`) || subs.has(`${repo}#${issue}`) ? undefined : subscribe(repo, issue, mode))
+          await serialize(() => done() ? undefined : subscribe(repo, issue, mode))
           break
         }
         catch (e) {
@@ -459,7 +460,6 @@ export function createIssueEngine(options = {}) {
     return stopPromise
   }
 
-  // Reply/done helpers intentionally retain the existing GitHub/Linear semantics.
   // The adapter's model/context stats for the reply footer. Best effort: a failure only drops the footer.
   async function replyFooter() {
     if (!options.replyFooter) return ''
@@ -468,7 +468,7 @@ export function createIssueEngine(options = {}) {
   }
 
   async function linearReply(a) {
-    const s = subs.get(`${a.repo}#${a.issue}`)
+    const s = subs.get(keyOf(a.repo, a.issue))
     const cid = a.reply_to ?? a.comment_ids?.[0] ?? [...(s?.open ?? [])].at(-1)
     const parentId = cid == null ? undefined : (s?.roots.get(String(cid)) ?? String(cid))
     const c = await linear.comment(a.repo, a.issue, formatReply({ ...a, format: 'linear' }), { parentId })
@@ -505,25 +505,27 @@ export function createIssueEngine(options = {}) {
   }
 
   async function markDone(repo, issue, commentIds) {
-    const s = subs.get(`${repo}#${issue}`)
+    const s = subs.get(keyOf(repo, issue))
     const ids = (commentIds?.length ? commentIds : [...(s?.open ?? [])]).map(id => normId(repo, id))
     if (!ids.length) return 'no open /bot requests to mark done'
+    const lines = []
+    const finish = (cid, line) => {
+      check()
+      s?.open.delete(cid)
+      s?.roots.delete(String(cid))
+      if (s) saveState()
+      notify()
+      lines.push(`comment ${cid}: ${line}`)
+    }
+    const GONE_LINE = 'gone (deleted), skipped'
     if (isLinear(repo)) {
-      const lines = []
       for (const cid of ids) {
         const res = await linearMarkDone(s, cid)
-        check()
-        s?.open.delete(cid)
-        s?.roots.delete(String(cid))
-        if (s) saveState()
-        notify()
-        lines.push(res.gone ? `comment ${cid}: gone (deleted), skipped` : `comment ${cid}: ${res.notes.join(', ')}`)
+        finish(cid, res.gone ? GONE_LINE : res.notes.join(', '))
       }
-      if (s) saveState()
       return lines.join('\n')
     }
     const me = REACTION ? await myLogin() : null
-    const lines = []
     for (const cid of ids) {
       await wait(s?.reacting.get(cid))
       s?.reacting.delete(cid)
@@ -531,13 +533,7 @@ export function createIssueEngine(options = {}) {
       const notes = []
       if (REACTION && me) {
         const list = await ghApi([`${base}?content=${REACTION}&per_page=100`])
-        if (list.status === 404) {
-          s?.open.delete(cid)
-          if (s) saveState()
-          notify()
-          lines.push(`comment ${cid}: gone (deleted), skipped`)
-          continue
-        }
+        if (list.status === 404) { finish(cid, GONE_LINE); continue }
         const mine = list.ok ? (list.json ?? []).filter(r => r.user?.login === me) : []
         if (list.ok && mine.length === 0) notes.push(`no ${REACTION} to remove`)
         for (const r of mine) {
@@ -548,21 +544,11 @@ export function createIssueEngine(options = {}) {
       }
       if (DONE_REACTION) {
         const add = await ghApi(['-X', 'POST', base, '-f', `content=${DONE_REACTION}`])
-        if (add.status === 404) {
-          s?.open.delete(cid)
-          if (s) saveState()
-          notify()
-          lines.push(`comment ${cid}: gone (deleted), skipped`)
-          continue
-        }
+        if (add.status === 404) { finish(cid, GONE_LINE); continue }
         notes.push(add.ok ? `added ${DONE_REACTION}` : `could not add ${DONE_REACTION} (${add.error})`)
       }
-      s?.open.delete(cid)
-      if (s) saveState()
-      notify()
-      lines.push(`comment ${cid}: ${notes.join(', ')}`)
+      finish(cid, notes.join(', '))
     }
-    if (s) saveState()
     return lines.join('\n')
   }
 
@@ -571,58 +557,58 @@ export function createIssueEngine(options = {}) {
 
 // Schemas are shared by MCP and native clients.
 export const ISSUE_TOOLS = [
-    {
-      name: 'issue_subscribe',
-      description: 'Listen to a GitHub issue: future /bot comments (plus the new/edited comments before them) are pushed into this session.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          repo: { type: 'string', description: 'owner/name, or linear:<TEAM> for a Linear issue' },
-          issue: { type: 'integer' },
-          mode: { type: 'string', enum: ['bot', 'updates'], description: 'Default bot: wait for /bot. Updates: deliver accepted comments and issue changes immediately.' },
-          session: { type: 'string', description: 'Optional session name for `/bot <session>` targeting. Applies to this whole session.' },
-        },
-        required: ['repo', 'issue'],
+  {
+    name: 'issue_subscribe',
+    description: 'Listen to a GitHub issue: future /bot comments (plus the new/edited comments before them) are pushed into this session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: { type: 'string', description: 'owner/name, or linear:<TEAM> for a Linear issue' },
+        issue: { type: 'integer' },
+        mode: { type: 'string', enum: ['bot', 'updates'], description: 'Default bot: wait for /bot. Updates: deliver accepted comments and issue changes immediately.' },
+        session: { type: 'string', description: 'Optional session name for `/bot <session>` targeting. Applies to this whole session.' },
       },
+      required: ['repo', 'issue'],
     },
-    {
-      name: 'issue_reply',
-      description: 'Post a reply on a GitHub issue: a plain one-line summary, then a clickable "Full reply" toggle with the full text. Adds the bot marker.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          repo: { type: 'string', description: 'owner/name, or linear:<TEAM> for a Linear issue' },
-          issue: { type: 'integer' },
-          summary: { type: 'string', description: 'One-line summary, shown as plain text above the toggle' },
-          body: { type: 'string', description: 'Full text of your reply (Markdown)' },
-          done: { type: 'boolean', description: 'Mark the /bot request(s) done: 👀 becomes 🚀. Default true; use false for progress updates.' },
-          comment_ids: { type: 'array', items: { type: ['integer', 'string'] }, description: 'Trigger comments to mark done (default: all open ones on this issue)' },
-          reply_to: { type: ['integer', 'string'], description: 'Linear only: the comment whose thread gets the reply (default: the thread of the newest open /bot request, or of comment_ids[0])' },
-        },
-        required: ['repo', 'issue', 'summary', 'body'],
+  },
+  {
+    name: 'issue_reply',
+    description: 'Post a reply on a GitHub issue: a plain one-line summary, then a clickable "Full reply" toggle with the full text. Adds the bot marker.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: { type: 'string', description: 'owner/name, or linear:<TEAM> for a Linear issue' },
+        issue: { type: 'integer' },
+        summary: { type: 'string', description: 'One-line summary, shown as plain text above the toggle' },
+        body: { type: 'string', description: 'Full text of your reply (Markdown)' },
+        done: { type: 'boolean', description: 'Mark the /bot request(s) done: 👀 becomes 🚀. Default true; use false for progress updates.' },
+        comment_ids: { type: 'array', items: { type: ['integer', 'string'] }, description: 'Trigger comments to mark done (default: all open ones on this issue)' },
+        reply_to: { type: ['integer', 'string'], description: 'Linear only: the comment whose thread gets the reply (default: the thread of the newest open /bot request, or of comment_ids[0])' },
       },
+      required: ['repo', 'issue', 'summary', 'body'],
     },
-    {
-      name: 'issue_done',
-      description: 'Mark /bot request(s) on an issue as done without replying: replaces 👀 with 🚀. Tolerates deleted comments and missing reactions.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          repo: { type: 'string' },
-          issue: { type: 'integer' },
-          comment_ids: { type: 'array', items: { type: ['integer', 'string'] }, description: 'Default: all open requests on this issue' },
-        },
-        required: ['repo', 'issue'],
+  },
+  {
+    name: 'issue_done',
+    description: 'Mark /bot request(s) on an issue as done without replying: replaces 👀 with 🚀. Tolerates deleted comments and missing reactions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: { type: 'string' },
+        issue: { type: 'integer' },
+        comment_ids: { type: 'array', items: { type: ['integer', 'string'] }, description: 'Default: all open requests on this issue' },
       },
+      required: ['repo', 'issue'],
     },
-    {
-      name: 'issue_unsubscribe',
-      description: 'Stop listening to a GitHub issue.',
-      inputSchema: { type: 'object', properties: { repo: { type: 'string' }, issue: { type: 'integer' } }, required: ['repo', 'issue'] },
-    },
-    {
-      name: 'issue_subscriptions',
-      description: 'List the issues this session listens to.',
-      inputSchema: { type: 'object', properties: {} },
-    },
-  ]
+  },
+  {
+    name: 'issue_unsubscribe',
+    description: 'Stop listening to a GitHub issue.',
+    inputSchema: { type: 'object', properties: { repo: { type: 'string' }, issue: { type: 'integer' } }, required: ['repo', 'issue'] },
+  },
+  {
+    name: 'issue_subscriptions',
+    description: 'List the issues this session listens to.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+]

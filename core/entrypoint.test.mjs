@@ -23,7 +23,7 @@ test('entrypoint detection decodes file URLs, resolves symlinks, and tolerates i
 test('Linear and session-fork CLI entrypoints execute from a checkout containing spaces and #', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue channel # '))
   try {
-    for (const name of ['core/entrypoint.mjs', 'core/linear.mjs', 'core/lib.mjs', 'session-fork/session-fork.mjs', 'skills/issue-channel/scripts/linear.mjs']) {
+    for (const name of ['core/entrypoint.mjs', 'core/config.mjs', 'core/linear.mjs', 'core/lib.mjs', 'session-fork/session-fork.mjs', 'skills/issue-channel/scripts/linear.mjs']) {
       const out = path.join(dir, name)
       fs.mkdirSync(path.dirname(out), { recursive: true })
       fs.copyFileSync(fileURLToPath(new URL('../' + name, import.meta.url)), out)

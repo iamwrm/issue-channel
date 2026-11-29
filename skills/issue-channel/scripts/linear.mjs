@@ -51,6 +51,11 @@ export function identifier(ref) {
   return `${m[1].toUpperCase()}-${m[2]}`
 }
 const text = () => flags.file ? fs.readFileSync(flags.file, 'utf8') : flags.body ?? die('--file or --body required')
+// The comment body from --file/--body, ending with the bot marker unless --no-marker.
+const markedText = () => {
+  const body = text().trimEnd()
+  return (flags['no-marker'] || body.includes(LINEAR_MARKER) ? body : `${body}\n\n${LINEAR_MARKER}`) + '\n'
+}
 // A state by name, by the alias "in-progress" (the "In Progress" state, else the first started one), or by type
 // (the team's first state of that type by position; e.g. "started" is In Progress before In Review).
 function pickState(states, want) {
@@ -82,18 +87,14 @@ const commands = {
     }
   },
   async comment([ref]) {
-    let body = text().trimEnd()
-    if (!flags['no-marker'] && !body.includes(LINEAR_MARKER)) body += `\n\n${LINEAR_MARKER}`
-    const input = { issueId: await issueId(ref), body: body + '\n' }
+    const input = { issueId: await issueId(ref), body: markedText() }
     if (flags.parent) input.parentId = flags.parent
     const d = await gql('mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id url } } }', { input })
     console.log(JSON.stringify(d.commentCreate.comment))
   },
   async 'edit-comment'([id]) {
     if (!id) die('comment id required')
-    let body = text().trimEnd()
-    if (!flags['no-marker'] && !body.includes(LINEAR_MARKER)) body += `\n\n${LINEAR_MARKER}`
-    const d = await gql('mutation($id: String!, $i: CommentUpdateInput!) { commentUpdate(id: $id, input: $i) { success comment { url } } }', { id, i: { body: body + '\n' } })
+    const d = await gql('mutation($id: String!, $i: CommentUpdateInput!) { commentUpdate(id: $id, input: $i) { success comment { url } } }', { id, i: { body: markedText() } })
     console.log(d.commentUpdate.success ? `updated ${d.commentUpdate.comment.url}` : 'not updated')
   },
   async 'delete-comment'(args) {

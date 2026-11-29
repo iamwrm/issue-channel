@@ -1,7 +1,13 @@
 // Minimal JSON-RPC client for a running `codex app-server --listen unix://<sock>`.
 // The unix socket speaks WebSocket (one JSON-RPC message per frame), not JSONL.
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import WebSocket from 'ws'
+
+// The managed app-server daemon (`codex app-server daemon start|bootstrap`) that the Codex GUI and
+// ChatGPT's Remote SSH attach to. Codex hides CODEX_HOME from MCP servers, so only the default home works.
+export const DAEMON_SOCK = path.join(os.homedir(), '.codex/app-server-control/app-server-control.sock')
 
 export class AppServer {
   constructor(sock, { name = 'issuechan', version = '0.1.0', log = () => {} } = {}) {

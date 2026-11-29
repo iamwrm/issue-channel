@@ -2,7 +2,8 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import crypto from 'node:crypto'
-import { openDb, createApp, extractLinear } from './server.mjs'
+import { openDb, createApp } from './server.mjs'
+import { extractLinear } from './app.mjs'
 
 // Linear webhooks: signature, replay guard, mapping onto the event model, 200 answers.
 const SECRET = 's'.repeat(40)
