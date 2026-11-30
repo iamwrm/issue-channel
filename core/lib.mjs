@@ -208,3 +208,12 @@ export function formatDelivery({ repo, issue, title, trigger, items }) {
   })
   return `${head}\n${items.length} new/edited item(s) since the last delivery:\n\n${parts.join('\n\n')}`
 }
+
+// What issue_subscriptions adds when the list is empty, which right after a restart usually means a stale id.
+export const staleIdHint = agent => `channel session: ${agent.agent}:${agent.id}. If your shell's session id differs (e.g. $CLAUDE_CODE_SESSION_ID after a /resume), call issue_rebind with agent_id "${agent.agent}:<that id>".`
+// The tool result with that hint added, for issue_subscriptions with nothing subscribed (core/issuechan.mjs, and step.mjs
+// for the Claude Code plugin). Any other result is returned as it is.
+export function withStaleIdHint(tool, result, agent, subscriptions) {
+  if (tool !== 'issue_subscriptions' || !agent || subscriptions.length || result.isError) return result
+  return { ...result, content: [{ type: 'text', text: `${result.content?.[0]?.text ?? ''}\n${staleIdHint(agent)}` }] }
+}

@@ -54,6 +54,13 @@ func Alive(sock string) bool {
 	return err == nil
 }
 
+// AfterReply is a handler result whose Done runs after its Response was written, sent reporting whether the write
+// succeeded (issue_read removes the inbox files only then, so a reader that goes away first loses nothing).
+type AfterReply struct {
+	Value any
+	Done  func(sent bool)
+}
+
 func Serve(l net.Listener, handle func(Request) (any, error)) {
 	for {
 		c, err := l.Accept()
@@ -68,16 +75,23 @@ func Serve(l net.Listener, handle func(Request) (any, error)) {
 			}
 			var req Request
 			var res Response
+			var done func(bool)
 			if err := json.Unmarshal(line, &req); err != nil {
 				res = Response{Error: err.Error()}
 			} else if v, err := handle(req); err != nil {
 				res = Response{Error: err.Error()}
 			} else {
+				if ar, ok := v.(AfterReply); ok {
+					v, done = ar.Value, ar.Done
+				}
 				b, _ := json.Marshal(v)
 				res = Response{OK: true, Result: b}
 			}
 			b, _ := json.Marshal(res)
-			c.Write(append(b, '\n'))
+			_, err = c.Write(append(b, '\n'))
+			if done != nil {
+				done(err == nil)
+			}
 		}()
 	}
 }

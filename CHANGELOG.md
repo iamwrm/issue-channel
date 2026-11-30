@@ -2,6 +2,13 @@
 
 Notable changes to issue-channel, newest first. Decisions behind them are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 2026-11-30: smaller Claude Code plugin glue; issue_read keeps a delivery until it is sent
+
+[#36](https://github.com/iamwrm/issue-channel/pull/36)
+
+- **issue_read:** the monitor removes an inbox file only after its reply is written, so a reader that goes away mid-read no longer loses the delivery.
+- **Simpler:** the MCP server passes tool results through unchanged; `step.mjs` adds the stale-id hint (shared with the node server, `core/lib.mjs`). An engine step has one result line instead of a separate `issuechan-step` report. `mcp-spec.mjs` is folded into `gen-spec.mjs`. Same idle use: 21.7 MiB and no CPU, before and after.
+
 ## 2026-11-29: the Claude Code plugin idles at about 25 MB instead of 165 MB
 
 [#32](https://github.com/iamwrm/issue-channel/pull/32) · [D19](docs/DECISIONS.md#d19-the-resident-claude-code-parts-are-go-node-runs-one-engine-step-at-a-time)

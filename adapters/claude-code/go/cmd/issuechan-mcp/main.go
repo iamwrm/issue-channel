@@ -23,7 +23,6 @@ var specJSON []byte
 
 type spec struct {
 	Instructions string            `json:"instructions"`
-	StaleIDHint  string            `json:"stale_id_hint"`
 	Tools        []json.RawMessage `json:"tools"`
 }
 
@@ -184,23 +183,10 @@ func (s *mcpServer) call(name string, args json.RawMessage) any {
 	if err != nil {
 		return toolErr(err)
 	}
-	var out map[string]any
-	if err := json.Unmarshal(res, &out); err != nil {
-		return toolErr(fmt.Errorf("bad tool result: %v", err))
+	if !json.Valid(res) {
+		return toolErr(errors.New("bad tool result from the engine step"))
 	}
-	if name == "issue_subscriptions" && out["isError"] != true {
-		if c, ok := out["content"].([]any); ok && len(c) > 0 {
-			if first, ok := c[0].(map[string]any); ok {
-				if t, _ := first["text"].(string); strings.Contains(t, "(none)") {
-					s.mu.Lock()
-					a := s.agent
-					s.mu.Unlock()
-					first["text"] = t + "\n" + strings.NewReplacer("{agent}", a.String(), "{tag}", a.Tag).Replace(s.spec.StaleIDHint)
-				}
-			}
-		}
-	}
-	return out
+	return res // the MCP result as the step wrote it (step.mjs adds the stale-id hint itself)
 }
 
 func (s *mcpServer) rebind(id string) any {
