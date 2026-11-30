@@ -56,7 +56,8 @@ What the spike on 2026-11-29 (Claude Code 2.1.332) showed about plugin monitors:
 - **Automatic:** a plugin monitor with `when: "always"` starts with every session and on plugin reload. One with `"on-skill-invoke:<skill>"` starts the first time that skill runs. Neither starts with `-p`. `/tasks` lists them.
 - **Counted per plugin:** the status line counts every plugin's monitors. With adeck-lite installed, it also has one (`artifact-comments`), so "2 monitors" is normal.
 - **Idle is fine:** a running monitor listens only to the issues the session has subscribed to. With none, it makes no requests, and a `/bot` on an issue nobody subscribed to reaches no one. To have no monitor at all, run `claude plugin disable issue-channel@issue-channel` (`--scope project` for one repo).
-- **Memory:** the node monitor and MCP server use about 165 MB RSS per session, even when idle. [B10](../../BACKLOG.md#b10-go-monitor-and-mcp-server-for-claude-code) brings that to about 25 MB.
+- **Memory:** about 22–26 MB RSS per session for the Go monitor, the MCP server and `run.sh`, with no CPU while idle (the table above; [D19](../../docs/DECISIONS.md#d19-the-resident-claude-code-parts-are-go-node-runs-one-engine-step-at-a-time)). The node processes used before took 165 MB.
+- **Restarting a session's monitor** (say, to load a new build after a merge): `kill -KILL` the `issuechan-monitor` process. `run.sh` relaunches it, and it resumes its subscriptions from their cursors. Don't use a plain `kill` (SIGTERM): the monitor exits 0, which `run.sh` treats as final, and Claude Code doesn't restart a plugin monitor. Then only the Monitor tool or a Claude Code restart brings it back. Afterwards, `issue_subscriptions` should show `listener=listening` ([D22](../../docs/DECISIONS.md#d22-the-listener-state-is-reported-in-words-by-whoever-polls)).
 
 ### Why the MCP server stays, and what a monitor event can interrupt
 

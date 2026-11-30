@@ -13,12 +13,13 @@ Open work, with stable ids that issues link to ([D14](docs/DECISIONS.md#d14-the-
 | B7 | [Codex support via app-server bridge](#b7-codex-support-via-app-server-bridge-turnstart--turnsteer) | Design |
 | B8 | [Codex GUI live test](#b8-codex-gui-live-test-managed-daemon-done) | Done 2026-10-11 |
 | B9 | [Hardening](#b9-hardening) | Open |
-| B10 | [Go monitor and MCP server for Claude Code](#b10-go-monitor-and-mcp-server-for-claude-code) | In review: [#32](https://github.com/iamwrm/issue-channel/pull/32) |
-| B11 | [Prebuilt binaries for the Claude Code plugin](#b11-prebuilt-binaries-for-the-claude-code-plugin) | Open (after B10) |
+| B10 | [Go monitor and MCP server for Claude Code](#b10-go-monitor-and-mcp-server-for-claude-code) | Done 2026-11-30 ([#32](https://github.com/iamwrm/issue-channel/pull/32), [#36](https://github.com/iamwrm/issue-channel/pull/36), [#37](https://github.com/iamwrm/issue-channel/pull/37)) |
+| B11 | [Prebuilt binaries for the Claude Code plugin](#b11-prebuilt-binaries-for-the-claude-code-plugin) | Open |
 | B12 | [`fleet.sh: usage and missing snapshot` fails](#b12-fleetsh-usage-and-missing-snapshot-fails) | Open |
 | B13 | [Flaky `launch.sh` wrapper-detection test](#b13-flaky-launchsh-wrapper-detection-test) | Open |
 | B14 | [WAF rate-limiting rule for the Worker](#b14-waf-rate-limiting-rule-for-the-worker) | Open: needs a Cloudflare API token |
 | B15 | [More flood hardening for the Worker](#b15-more-flood-hardening-for-the-worker) | Proposed, not chosen |
+| B16 | [`issue_rebind` as one acknowledged handoff](#b16-issue_rebind-as-one-acknowledged-handoff) | Deferred (rare path) |
 
 ## B1. Subscriptions lost after `/resume` inside the TUI
 
@@ -110,7 +111,9 @@ The Codex adapter supports the managed app-server daemon that the Codex GUI and 
 
 ## B10. Go monitor and MCP server for Claude Code
 
-The plugin's monitor and MCP server ([D18](docs/DECISIONS.md#d18-claude-code-gets-issuechan-through-a-plugin-monitor-not-the-development-channel)) are two resident node processes, about **165 MB RSS per session** even with nothing subscribed. Measured on 2026-11-29: `monitor.mjs` 92 MB, `mcp.mjs` 70 MB, `run.sh` 3 MB. An idle node alone is about 43 MB, whatever the V8 flags. [#32](https://github.com/iamwrm/issue-channel/pull/32) replaces both with Go binaries that run the JS engine one step at a time: **24–26 MB** idle with no runtime tuning, which is under the 30 MB target set on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85). Its D19 records the choice and the measurements. Left: review and merge.
+The plugin's monitor and MCP server ([D18](docs/DECISIONS.md#d18-claude-code-gets-issuechan-through-a-plugin-monitor-not-the-development-channel)) are two resident node processes, about **165 MB RSS per session** even with nothing subscribed. Measured on 2026-11-29: `monitor.mjs` 92 MB, `mcp.mjs` 70 MB, `run.sh` 3 MB. An idle node alone is about 43 MB, whatever the V8 flags. [#32](https://github.com/iamwrm/issue-channel/pull/32) replaces both with Go binaries that run the JS engine one step at a time: **24–26 MB** idle with no runtime tuning, which is under the 30 MB target set on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85). Its D19 records the choice and the measurements.
+
+**Done 2026-11-30:** #32 merged. A review by a second model ([D21](docs/DECISIONS.md#d21-keep-the-claude-code-plugins-process-shape-simplify-only-the-glue)) led to the glue cleanups in [#36](https://github.com/iamwrm/issue-channel/pull/36) (idle 21.7 MiB, no CPU), and [#37](https://github.com/iamwrm/issue-channel/pull/37) made the listener state unambiguous ([D22](docs/DECISIONS.md#d22-the-listener-state-is-reported-in-words-by-whoever-polls)).
 
 ## B11. Prebuilt binaries for the Claude Code plugin
 
@@ -135,3 +138,7 @@ Proposed on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85) together w
 - **`/api/*` behind Cloudflare Access** (a service token or mTLS) in addition to the bearer key.
 - **Billing:** a usage notification. On the free plan the failure mode is an outage after 100k requests a day; on Workers Paid it's a bill.
 - **Catch-up after an outage:** GitHub doesn't retry a failed delivery, so a `/bot` posted while the Worker was down is lost. On reconnect, the engine could list subscribed issues' comments since the cursor through the GitHub API. (Not checked whether it already does.)
+
+## B16. `issue_rebind` as one acknowledged handoff
+
+Today the monitor checks the target id's lock, drops it, answers, sleeps 50 ms and takes it again (`go/cmd/issuechan-monitor/owner.go`, `rebind`); the MCP server then switches its id and polls until the new socket answers. Better: reserve the target's lock **and** listener before releasing the old owner, serialize the switch against engine steps, and answer on the connection already accepted, with the new subscription list; the MCP server switches only on success. About 10–25 lines, medium risk; idle use unchanged. Deferred on [mainbot#85](https://github.com/iamwrm/mainbot/issues/85) (2026-11-30) because rebind is rare. Needs tests for competing owners and a failed target setup.
