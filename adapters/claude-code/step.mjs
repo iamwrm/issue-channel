@@ -6,7 +6,7 @@
 //                                       last, one JSON line: { cursor }, where the monitor's next long poll starts
 //   node step.mjs call <tool>           run one tool, arguments as JSON on stdin; prints the MCP result as JSON
 // Lines starting with "issuechan " go to Claude Code as they come; the other line is the step's result.
-// Identity from CLAUDE_CODE_SESSION_ID; ISSUECHAN_CONNECTED lists the "<repo>#<issue>" keys the monitor polls.
+// Identity from CLAUDE_CODE_SESSION_ID; ISSUECHAN_LISTENERS is the monitor's {"<repo>#<issue>": listener state} (JSON).
 // Imports nothing outside the repo, so the plugin needs no node_modules for this path.
 import fs from 'node:fs'
 import { stateDir as defaultStateDir } from '../../core/config.mjs'
@@ -20,10 +20,11 @@ const [mode, ...rest] = process.argv.slice(2)
 const agent = resolveAgent(process.env, adapter.agentEnv)
 if (!agent) { log('no CLAUDE_CODE_SESSION_ID'); process.exit(2) }
 const stateDir = defaultStateDir()
-const connected = new Set((process.env.ISSUECHAN_CONNECTED ?? '').split(',').filter(Boolean))
+let listeners = {}
+try { listeners = JSON.parse(process.env.ISSUECHAN_LISTENERS || '{}') ?? {} } catch {}
 const write = s => new Promise((resolve, reject) => process.stdout.write(s, e => e ? reject(e) : resolve()))
 
-const engine = createIssueEngine({ agent, stateDir, log, once: true, connected: key => connected.has(key),
+const engine = createIssueEngine({ agent, stateDir, log, once: true, connected: key => listeners[key] === 'listening', listener: key => listeners[key],
   deliver: async payload => { writeInbox(stateDir, agent, payload); await write(eventLine(payload)) },
   replyFooter: () => adapter.replyFooter({ agent }),
   onNoCompact: request => adapter.noCompact(request, { log }) })

@@ -61,7 +61,9 @@ test('a /bot is one monitor event line; the tools work through the plugin MCP se
     assert.ok(await m.up(), 'the monitor serves its socket')
     assert.equal(c.client.getServerCapabilities().experimental, undefined, 'no claude/channel capability: no dev-channel flag needed')
     assert.match(c.client.getInstructions(), /Messages arrive as Claude Code monitor events .*issuechan \{/)
-    assert.match(await c.call('issue_subscribe', { repo: REPO, issue: 11 }), /subscribed to o\/r#11/)
+    const sub = await c.call('issue_subscribe', { repo: REPO, issue: 11 })
+    assert.match(sub, /subscribed to o\/r#11/)
+    assert.match(sub, /listener=listening/, 'the monitor reports its first query, not "starting"')
     const cid = await t.comment(11, '/bot hello\nsecond line')
     assert.ok(await until(() => m.events.length === 1), 'delivered as a monitor event')
     const ev = m.events[0]
@@ -78,7 +80,7 @@ test('a /bot is one monitor event line; the tools work through the plugin MCP se
     assert.ok(await until(() => m.events.length === 2))
     assert.match(await c.call('issue_read', { seq: Number(m.events[1].seq) }), /\/bot numeric seq/, 'a numeric seq works too')
     assert.equal(m.events[1].trigger_comment, String(cid2))
-    assert.match(await c.call('issue_subscriptions', {}), /o\/r#11/)
+    assert.match(await c.call('issue_subscriptions', {}), /o\/r#11 .*listener=listening/)
     await c.call('issue_unsubscribe', { repo: REPO, issue: 11 })
   } finally { await c.close(); await m.close() }
 })
@@ -153,6 +155,18 @@ test('the old channel server stays idle while a monitor owns the session, so it 
       assert.equal(old.got.length, 0, 'no channel notification from the old server')
       await c.call('issue_unsubscribe', { repo: REPO, issue: 14 })
     } finally { await c.close(); await old.close() }
+  } finally { await m.close() }
+})
+
+test('a server it cannot reach reads "retrying (…)", not a bare false', { skip }, async () => {
+  const id = crypto.randomUUID()
+  fs.writeFileSync(path.join(t.stateDir, `cc-${id}.json`), JSON.stringify({ session: 'default', subs: { [`${REPO}#16`]: { repo: REPO, issue: 16, flushed: 0, open: [] } } }))
+  const m = monitor(id, { extra: { ISSUECHAN_URL: 'http://127.0.0.1:9' } })
+  try {
+    assert.ok(await m.up())
+    let s
+    assert.ok(await until(async () => /^retrying \(.+\), next try in \d/.test((s = await request(m.sock, { op: 'status' })).listeners[`${REPO}#16`])), JSON.stringify(s))
+    assert.deepEqual(s.connected, [])
   } finally { await m.close() }
 })
 

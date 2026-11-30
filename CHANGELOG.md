@@ -2,6 +2,13 @@
 
 Notable changes to issue-channel, newest first. Decisions behind them are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 2026-11-30: the listener state in words, with no false `connected=false`
+
+[#37](https://github.com/iamwrm/issue-channel/pull/37)
+
+- **`listener=` replaces `connected=`** in `issue_subscribe` and `issue_subscriptions`: `listening`, `starting`, `retrying (<error>), next try in …` or `restoring`.
+- **Claude Code monitor:** the poller's first query (and the first after a failure) doesn't wait, so a quiet issue reads `listening` within milliseconds instead of `false` for a whole 50-second long poll. `issue_subscribe` waits up to 3 s (`ISSUECHAN_SUBSCRIBE_WAIT_MS`) for that first query and reports its outcome; before, the result was written before the poller even started, so it always said `false`.
+
 ## 2026-11-30: smaller Claude Code plugin glue; issue_read keeps a delivery until it is sent
 
 [#36](https://github.com/iamwrm/issue-channel/pull/36)

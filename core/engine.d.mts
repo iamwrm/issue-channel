@@ -19,5 +19,7 @@ export function createIssueEngine(options: {
   once?: boolean;
   /** Once mode: whether the caller's poller is connected for "<repo>#<issue>" (shown by issue_subscriptions). */
   connected?: (key: string) => boolean;
+  /** Once mode: what the caller's poller for "<repo>#<issue>" is doing ("listening", "starting", "retrying (…)"), shown by the tools. */
+  listener?: (key: string) => string | undefined;
   onNoCompact?: (request: Record<string, unknown>) => unknown;
 }): IssueEngine;
