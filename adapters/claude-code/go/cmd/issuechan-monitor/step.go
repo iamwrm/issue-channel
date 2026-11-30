@@ -25,13 +25,13 @@ import (
 func (m *monitor) runStep(stdin []byte, args ...string) (result []byte, err error) {
 	m.mu.Lock()
 	a := m.agent
-	_, conn := m.keysLocked()
+	listen, _ := json.Marshal(m.listen)
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.node, append([]string{m.step}, args...)...)
 	// For a key that is there twice, exec uses the last value: these two override what the monitor inherited.
-	cmd.Env = append(os.Environ(), "CLAUDE_CODE_SESSION_ID="+a.ID, "ISSUECHAN_CONNECTED="+strings.Join(conn, ","))
+	cmd.Env = append(os.Environ(), "CLAUDE_CODE_SESSION_ID="+a.ID, "ISSUECHAN_LISTENERS="+string(listen))
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
@@ -62,14 +62,14 @@ func (m *monitor) runStep(stdin []byte, args ...string) (result []byte, err erro
 	return res.Bytes(), nil
 }
 
-// keysLocked: the subscription keys and the connected ones, sorted (empty, not nil). The caller holds m.mu.
+// keysLocked: the subscription keys and the listening ones, sorted (empty, not nil). The caller holds m.mu.
 func (m *monitor) keysLocked() (subs, conn []string) {
 	subs, conn = []string{}, []string{}
 	for k := range m.subs {
 		subs = append(subs, k)
 	}
-	for k, v := range m.connected {
-		if v {
+	for k, v := range m.listen {
+		if v == "listening" {
 			conn = append(conn, k)
 		}
 	}
@@ -98,7 +98,7 @@ func (m *monitor) handle(req Request) (any, error) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		subs, conn := m.keysLocked()
-		return map[string]any{"agent": m.agent.String(), "pid": os.Getpid(), "owner_pid": os.Getppid(), "subscriptions": subs, "connected": conn}, nil
+		return map[string]any{"agent": m.agent.String(), "pid": os.Getpid(), "owner_pid": os.Getppid(), "subscriptions": subs, "connected": conn, "listeners": m.listen}, nil
 	case "read":
 		return m.readInbox(req.Seq)
 	case "call":
@@ -113,7 +113,11 @@ func (m *monitor) handle(req Request) (any, error) {
 		if err != nil && len(bytes.TrimSpace(res)) == 0 {
 			return nil, err
 		}
-		return json.RawMessage(bytes.TrimSpace(res)), nil
+		res = bytes.TrimSpace(res)
+		if req.Name == "issue_subscribe" {
+			res = m.settleSubscribe(args, res)
+		}
+		return json.RawMessage(res), nil
 	case "rebind":
 		return m.rebind(req.AgentID)
 	}
@@ -165,4 +169,42 @@ func (m *monitor) readInbox(seq string) (any, error) {
 			delete(m.reading, p)
 		}
 	}}, nil
+}
+
+// settleSubscribe: the step wrote its result before this monitor started the new poller, so it says
+// "listener=starting". Wait briefly for the poller's first (non-waiting) query and report how it went instead.
+func (m *monitor) settleSubscribe(args, res []byte) []byte {
+	var a struct {
+		Repo  string
+		Issue json.Number
+	}
+	var whole map[string]json.RawMessage
+	var content []map[string]any
+	if json.Unmarshal(args, &a) != nil || json.Unmarshal(res, &whole) != nil || json.Unmarshal(whole["content"], &content) != nil || len(content) == 0 {
+		return res
+	}
+	text, _ := content[0]["text"].(string)
+	if !strings.Contains(text, "listener=starting") {
+		return res
+	}
+	key, state := a.Repo+"#"+a.Issue.String(), ""
+	end := time.Now().Add(time.Duration(EnvInt("ISSUECHAN_SUBSCRIBE_WAIT_MS", 3000)) * time.Millisecond)
+	for {
+		m.mu.Lock()
+		state = m.listen[key]
+		m.mu.Unlock()
+		if state != "starting" || time.Now().After(end) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if state == "" || state == "starting" {
+		return res
+	}
+	content[0]["text"] = strings.Replace(text, "listener=starting", "listener="+state, 1)
+	whole["content"], _ = json.Marshal(content)
+	if out, err := json.Marshal(whole); err == nil {
+		return out
+	}
+	return res
 }

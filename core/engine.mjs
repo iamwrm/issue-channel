@@ -82,6 +82,12 @@ export function createIssueEngine(options = {}) {
   // The Linear thread an event belongs to: its parent, or the root recorded when it was delivered, or itself.
   const threadRoot = (s, ev) => ev.parent_id ?? s.roots.get(String(ev.comment_id)) ?? ev.comment_id
 
+  // What a subscription's listener is doing, in words: listening, starting (first query not back yet), retrying (…).
+  // In once mode the caller's poller knows (options.listener); otherwise this process's own poll loop.
+  function listenerOf(s) {
+    if (once) return options.listener?.(keyOf(s.repo, s.issue)) ?? (s.connected ? 'listening' : 'starting')
+    return s.connected ? 'listening' : s.error ? `retrying (${s.error})` : 'starting'
+  }
   function getStatus() {
     const live = [...subs.values()].map(s => ({ repo: s.repo, issue: s.issue, mode: s.mode,
       connected: s.connected, cursor: s.cursor, openRequests: [...s.open] }))
@@ -179,7 +185,7 @@ export function createIssueEngine(options = {}) {
     const current = subs.get(key)
     if (current) {
       if (mode !== undefined && mode !== current.mode) { current.mode = mode; saveState(); notify() }
-      return `already subscribed to ${key} as session ${session}; mode=${current.mode} connected=${current.connected}`
+      return `already subscribed to ${key} as session ${session}; mode=${current.mode} listener=${listenerOf(current)}`
     }
     if (!API_KEY) throw new Error(`no API key: set ISSUECHAN_API_KEY or API_KEY in ${ENV_FILE}`)
     const allowed = allowedFor(repo)
@@ -204,7 +210,7 @@ export function createIssueEngine(options = {}) {
     }
     notify()
     if (!once) void pollLoop(s)
-    return `subscribed to ${key} as session "${session}" from cursor ${from}${saved ? ' (resumed)' : ''}; ${s.mode === 'updates' ? 'updates' : '/bot comments'} from ${allowed.map(a => '@' + a).join(', ')} will be delivered here; mode=${s.mode} connected=${s.connected}`
+    return `subscribed to ${key} as session "${session}" from cursor ${from}${saved ? ' (resumed)' : ''}; ${s.mode === 'updates' ? 'updates' : '/bot comments'} from ${allowed.map(a => '@' + a).join(', ')} will be delivered here; mode=${s.mode} listener=${listenerOf(s)}`
   }
   function allowedFor(repo) {
     if (!isLinear(repo)) return ALLOWED.length ? ALLOWED : [repo.split('/')[0]]
@@ -431,8 +437,8 @@ export function createIssueEngine(options = {}) {
           if (s) await unregister(s).catch(e => log(e.message))
           return text(`unsubscribed from ${key}`)
         }
-        const list = [...subs.values()].map(s => `${s.repo}#${s.issue} cursor=${s.cursor} mode=${s.mode} connected=${s.connected} pending=${s.buffer.items.size} open_requests=${[...s.open].join(',') || '-'}`)
-        const pending = [...restoring.values()].map(s => `${s.repo}#${s.issue} cursor=${s.cursor} mode=${s.mode} connected=false (restoring)`)
+        const list = [...subs.values()].map(s => `${s.repo}#${s.issue} cursor=${s.cursor} mode=${s.mode} listener=${listenerOf(s)} pending=${s.buffer.items.size} open_requests=${[...s.open].join(',') || '-'}`)
+        const pending = [...restoring.values()].map(s => `${s.repo}#${s.issue} cursor=${s.cursor} mode=${s.mode} listener=restoring`)
         return text(`session=${session}\n${[...list, ...pending].join('\n') || '(none)'}`)
       })
       if (!stopped) { operationError = undefined; notify() }

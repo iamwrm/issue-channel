@@ -24,12 +24,12 @@ import (
 )
 
 type monitor struct {
-	mu        sync.Mutex // agent, session, subs, pollers, connected, reading
+	mu        sync.Mutex // agent, session, subs, pollers, listen, reading
 	agent     AgentID
 	session   string
 	subs      map[string]subState
 	pollers   map[string]context.CancelFunc
-	connected map[string]bool
+	listen    map[string]string // per subscription: "starting", "listening" or "retrying (…), next try in …"
 	reading   map[string]bool // inbox files an issue_read is replying with
 	listener  net.Listener
 	stopHB    context.CancelFunc
@@ -65,7 +65,7 @@ func runWorker() int {
 		return 0
 	}
 	m := &monitor{agent: a, srv: LoadServer(), node: node, step: StepScript(), http: &http.Client{},
-		pollers: map[string]context.CancelFunc{}, connected: map[string]bool{}, reading: map[string]bool{}}
+		pollers: map[string]context.CancelFunc{}, listen: map[string]string{}, reading: map[string]bool{}}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE) // a closed stdout becomes a write error, handled below

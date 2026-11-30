@@ -15,10 +15,11 @@ import (
 	. "issuechan-cc/internal/ic"
 )
 
-func (m *monitor) setConnected(k string, v bool) {
+// setListen records what a subscription's poller is doing; issue_subscribe and issue_subscriptions report it.
+func (m *monitor) setListen(k, state string) {
 	m.mu.Lock()
 	if _, ok := m.pollers[k]; ok {
-		m.connected[k] = v
+		m.listen[k] = state
 	}
 	m.mu.Unlock()
 }
@@ -51,13 +52,16 @@ func (m *monitor) api(ctx context.Context, method, path string, body any, timeou
 }
 
 // poll long-polls one subscription. It only watches: when events arrive it runs an engine step, which reads them
-// from the last delivery on, delivers and saves; the step reports where the next poll starts.
+// from the last delivery on, delivers and saves; the step reports where the next poll starts. The first query (and the
+// first after a failure) doesn't wait, so "listening" is known at once rather than after a whole empty long poll.
 func (m *monitor) poll(ctx context.Context, key string, s subState) {
 	seen := s.Flushed
 	timeout := EnvInt("ISSUECHAN_POLL_TIMEOUT_S", 50)
 	backoff := time.Second
+	wait := 0
 	fail := func(err error) bool {
-		m.setConnected(key, false)
+		wait = 0
+		m.setListen(key, fmt.Sprintf("retrying (%v), next try in %s", err, backoff))
 		Logf("poll %s: %v; retry in %s", key, err, backoff)
 		select {
 		case <-ctx.Done():
@@ -69,7 +73,7 @@ func (m *monitor) poll(ctx context.Context, key string, s subState) {
 	}
 	for ctx.Err() == nil {
 		out, err := m.api(ctx, "POST", "/api/events/query", map[string]any{
-			"since": seen, "timeout": timeout, "limit": 1,
+			"since": seen, "timeout": wait, "limit": 1,
 			"filter": map[string]any{"repo": s.Repo, "issue": s.Issue, "event": []string{"issue_comment", "issues"}},
 		}, time.Duration(timeout+30)*time.Second)
 		if ctx.Err() != nil {
@@ -85,7 +89,8 @@ func (m *monitor) poll(ctx context.Context, key string, s subState) {
 		var next int64
 		json.Unmarshal(out["events"], &events)
 		json.Unmarshal(out["next"], &next)
-		m.setConnected(key, true)
+		m.setListen(key, "listening")
+		wait = timeout
 		if len(events) == 0 {
 			seen = max(seen, next)
 			backoff = time.Second

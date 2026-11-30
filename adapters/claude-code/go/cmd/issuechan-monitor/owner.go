@@ -110,7 +110,7 @@ func (m *monitor) release(a AgentID) {
 		cancel()
 		delete(m.pollers, k)
 	}
-	m.connected = map[string]bool{}
+	m.listen = map[string]string{}
 	if m.stopHB != nil {
 		m.stopHB()
 	}
@@ -155,6 +155,7 @@ func (m *monitor) reconcile() {
 		if _, ok := m.pollers[k]; !ok {
 			ctx, cancel := context.WithCancel(context.Background())
 			m.pollers[k] = cancel
+			m.listen[k] = "starting"
 			go m.poll(ctx, k, s)
 		}
 	}
@@ -162,7 +163,7 @@ func (m *monitor) reconcile() {
 		if _, ok := st.Subs[k]; !ok {
 			cancel()
 			delete(m.pollers, k)
-			delete(m.connected, k)
+			delete(m.listen, k)
 		}
 	}
 }
