@@ -17,7 +17,7 @@ export const LINEAR_SECRET = 'l'.repeat(40)
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 export async function until(fn, ms = 5000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (fn()) return true
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await fn()) return true
   return false
 }
 

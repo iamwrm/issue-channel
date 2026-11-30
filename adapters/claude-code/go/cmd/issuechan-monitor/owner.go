@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,7 +21,6 @@ import (
 type subState struct {
 	Repo    string      `json:"repo"`
 	Issue   json.Number `json:"issue"`
-	Mode    string      `json:"mode,omitempty"`
 	Flushed int64       `json:"flushed"`
 }
 
@@ -99,7 +97,10 @@ func (m *monitor) own(a AgentID) error {
 	m.stopHB = cancel
 	m.mu.Unlock()
 	go m.heartbeat(ctx)
-	Logf("owning %s (%d subscription(s)) on %s", a, len(m.keys()), SockPath(a))
+	m.mu.Lock()
+	n := len(m.subs)
+	m.mu.Unlock()
+	Logf("owning %s (%d subscription(s)) on %s", a, n, SockPath(a))
 	return nil
 }
 
@@ -164,17 +165,6 @@ func (m *monitor) reconcile() {
 			delete(m.connected, k)
 		}
 	}
-}
-
-func (m *monitor) keys() []string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	ks := make([]string, 0, len(m.subs))
-	for k := range m.subs {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-	return ks
 }
 
 func (m *monitor) rebind(id string) (any, error) {

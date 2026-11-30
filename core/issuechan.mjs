@@ -6,7 +6,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { stateDir as defaultStateDir } from './config.mjs'
-import { BOT_MARKER, resolveAgent } from './lib.mjs'
+import { BOT_MARKER, resolveAgent, withStaleIdHint } from './lib.mjs'
 import { createIssueEngine, ISSUE_TOOLS } from './engine.mjs'
 
 const log = (...a) => console.error('[issuechan]', ...a)
@@ -38,9 +38,6 @@ function rebindTarget(agentId, agentEnv) {
   if (!a || !agentEnv?.some(([tag]) => tag === a.agent)) throw new Error(`agent_id must be "<tag>:<id>" with a tag this harness uses (${(agentEnv ?? []).map(([t]) => t).join(', ') || 'none'})`)
   return a
 }
-
-// What issue_subscriptions adds when the list is empty, which right after a restart usually means a stale id.
-export const staleIdHint = agent => `channel session: ${agent.agent}:${agent.id}. If your shell's session id differs (e.g. $CLAUDE_CODE_SESSION_ID after a /resume), call issue_rebind with agent_id "${agent.agent}:<that id>".`
 
 // Adapter contract (adapters/README.md): agentEnv, agentFromCall/onBind, agentAtStart, capabilities, arrival,
 // resumeDelayMs and deliver(mcp, payload, {agent}); optional noCompact(request, {log}) runs the `/bot !no-compact`
@@ -127,10 +124,7 @@ export async function runIssuechan(adapter) {
         return text(await rebind(req.params.arguments?.agent_id))
       await yieldIfOwned()
       const result = await getEngine().callTool(req.params.name, req.params.arguments ?? {})
-      // An empty list right after a restart usually means a stale id (see issue_rebind).
-      if (req.params.name === 'issue_subscriptions' && agent && adapter.agentEnv?.length && !engine.getStatus().subscriptions.length && !result.isError)
-        result.content = [{ type: 'text', text: `${result.content?.[0]?.text ?? ''}\n${staleIdHint(agent)}` }]
-      return result
+      return adapter.agentEnv?.length ? withStaleIdHint(req.params.name, result, agent, engine.getStatus().subscriptions) : result
     } catch (e) { return { isError: true, ...text(e.message) } }
   }))
   mcp.onclose = () => { closed = true; clearTimeout(timer); void engine?.stop() }
